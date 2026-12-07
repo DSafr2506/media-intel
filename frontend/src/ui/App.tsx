@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { store, useStore } from '../application/store';
+import { store, storageWarning, useStore } from '../application/store';
 import { initialState } from '../application/state';
 import * as C from '../application/commands';
 import { allEditions, openConflicts, unreadCount } from '../application/selectors';
@@ -186,6 +186,7 @@ function Banners() {
         Снимок не загружен ({registryInfo.reason}). Показаны только сценарные записи. Запустите «npm run import:registry».
       </div>,
     );
+  if (storageWarning) items.push(<div key="ls" className="notice warn">{storageWarning}</div>);
   if (status.invalidSaved)
     items.push(
       <div key="inv" className="notice warn">

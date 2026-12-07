@@ -114,13 +114,21 @@ export function createStore(storage: Storage | null) {
 
 export type Store = ReturnType<typeof createStore>;
 
+/** Хранилище браузера, если оно действительно пишет. Иначе — работа без сохранения. */
 function browserStorage(): Storage | null {
   try {
-    return typeof window === 'undefined' ? null : window.localStorage;
+    if (typeof window === 'undefined') return null;
+    const ls = window.localStorage;
+    ls.setItem(`${STORAGE_KEY}:probe`, '1');
+    ls.removeItem(`${STORAGE_KEY}:probe`);
+    return ls;
   } catch {
     return null;
   }
 }
+
+const storageAvailable = typeof window === 'undefined' || browserStorage() !== null;
+export const storageWarning = storageAvailable ? null : 'Браузер не даёт сохранять данные в этом окне. Демо работает, но после перезагрузки начнётся с первого дня';
 
 export const store = createStore(browserStorage());
 
