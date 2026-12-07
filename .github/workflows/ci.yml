@@ -1,0 +1,98 @@
+# Проверка на каждый PR и пуш; выкладка на GitHub Pages после пуша в main.
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: frontend
+
+jobs:
+  check:
+    name: Тесты, сборка, браузерный прогон
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Установка зависимостей
+        run: npm ci
+
+      - name: Снимок реестра совпадает с XLSX
+        run: |
+          npm run import:registry
+          git diff --exit-code src/data/registry.json
+
+      - name: Проверка типов
+        run: npm run typecheck
+
+      - name: Тесты
+        run: npm test
+
+      - name: Аудит зависимостей
+        run: npm audit --audit-level=high --omit=dev
+
+      - name: Сборка
+        run: npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Playwright
+        run: |
+          pip install playwright==1.63.0
+          python -m playwright install --with-deps chromium
+
+      - name: Браузерный прогон маршрута показа
+        run: |
+          npx vite preview --host 127.0.0.1 --port 4173 --strictPort &
+          npx --yes wait-on@8 http://127.0.0.1:4173/ --timeout 30000
+          python scripts/smoke.py http://127.0.0.1:4173/ smoke-shots
+
+      - name: Скриншоты прогона
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-screenshots
+          path: frontend/smoke-shots
+          if-no-files-found: ignore
+
+      - name: Сборка для Pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  deploy:
+    name: Выкладка на GitHub Pages
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
