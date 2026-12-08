@@ -1,6 +1,7 @@
 """Браузерный прогон маршрута показа: python3 scripts/smoke.py [url] [папка для скриншотов].
 Нужен запущенный `npm run preview` (по умолчанию http://127.0.0.1:4173)."""
 import sys
+import re
 from playwright.sync_api import sync_playwright, expect
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:4173/"
@@ -52,7 +53,7 @@ with sync_playwright() as p:
     main.get_by_role("button", name="Сбросить фильтры").click()
     step("реестр: КВАНТ строка 8, пустой поиск и сброс фильтров")
 
-    page.get_by_role("navigation").get_by_role("button", name="Календарь конференций", exact=True).click()
+    page.get_by_role("navigation").get_by_role("button", name=re.compile(r"^Календарь конференций")).click()
     main.get_by_role("button", name="27 мая 2027, мероприятий:", exact=False).click()
     expect(main.get_by_role("button", name="Практикум по прикладному ИИ · демо", exact=False)).to_be_visible()
     shot(page, "03-calendar-auto")
@@ -104,7 +105,7 @@ with sync_playwright() as p:
     expect(insp.get_by_text("Обновлено: форум начнётся в 14:00").first).to_be_visible()
     expect(insp.get_by_label("Текст заметки")).to_have_value("Уточнить окно для встречи")
     shot(page, "05-diff")
-    page.get_by_role("navigation").get_by_role("button", name="Календарь конференций", exact=True).click()
+    page.get_by_role("navigation").get_by_role("button", name=re.compile(r"^Календарь конференций")).click()
     expect(main.get_by_text("Пересечение участия.", exact=False).first).to_be_visible()
     shot(page, "06-conflict")
     main.get_by_role("button", name="Перенести демо-встречу на 16:00").click()
@@ -123,7 +124,7 @@ with sync_playwright() as p:
     page.get_by_role("button", name="Помощник").click()
     insp.get_by_role("button", name="Что важно?").click()
     expect(insp.get_by_text("Помощник временно недоступен", exact=False)).to_be_visible()
-    page.get_by_role("navigation").get_by_role("button", name="Календарь конференций", exact=True).click()
+    page.get_by_role("navigation").get_by_role("button", name=re.compile(r"^Календарь конференций")).click()
     main.get_by_role("button", name="Задачи", exact=True).click()
     main.get_by_role("button", name="Завершить").click()
     expect(main.get_by_text("Закрытые")).to_be_visible()
