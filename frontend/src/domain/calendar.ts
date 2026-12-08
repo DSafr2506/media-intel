@@ -18,7 +18,7 @@ export function findConflicts(items: CalendarItem[]): Conflict[] {
     for (let j = i + 1; j < active.length; j++) {
       if (overlaps(active[i], active[j])) {
         const [a, b] = [active[i], active[j]];
-        out.push({ id: `${a.id}|${b.id}`, a, b });
+        out.push({ id: `${a.id}|${a.start}|${a.end}|${b.id}|${b.start}|${b.end}`, a, b });
       }
     }
   }

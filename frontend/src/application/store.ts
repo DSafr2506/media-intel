@@ -36,7 +36,9 @@ export function createStore(storage: Storage | null) {
       const parsed = JSON.parse(raw);
       const reason = validateState(parsed);
       if (reason) return { state: initialState(), status: { ...status, invalidSaved: `Сохранённое демо не открыто: ${reason}. Показан первый день. Изменения не сохраняются, пока вы не сбросите прежние данные` } };
-      return { state: parsed as DemoState, status };
+      // Удалённые отслеживания не восстанавливаем из старого сохранения.
+      const state = parsed as DemoState;
+      return { state: { ...state, rules: [], matches: [], notifications: state.notifications.filter((n) => n.kind !== 'rule') }, status };
     } catch {
       return { state: initialState(), status: { ...status, invalidSaved: 'Сохранённое демо повреждено. Показан первый день. Изменения не сохраняются, пока вы не сбросите прежние данные' } };
     }

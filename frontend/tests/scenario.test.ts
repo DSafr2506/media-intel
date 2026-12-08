@@ -9,7 +9,6 @@ const run = (_s: DemoState, r: C.Result) => {
   expect(r.error).toBeUndefined();
   return r.state;
 };
-const rule = { kind: 'company' as const, value: 'Демо Лаб', aliases: ['Demo Lab'], scope: { kind: 'all' as const } };
 const ed = (s: DemoState, id: string) => Sel.allEditions(s).find((e) => e.id === id)!;
 
 function day1(): DemoState {
@@ -18,7 +17,6 @@ function day1(): DemoState {
   s = run(s, C.toggleInterest(s, 'goals', 'partnership'));
   s = run(s, C.setPersonWeight(s, 'p-irina', 90));
   s = run(s, C.setPersonWeight(s, 'p-maxim', 60));
-  s = run(s, C.addRule(s, rule, { autoImportant: true, route: 'inbox' }));
   return s;
 }
 
@@ -36,57 +34,13 @@ describe('реестр', () => {
   });
 });
 
-describe('правила', () => {
-  it('предпросмотр показывает B с цитатой и ничего не сохраняет', () => {
-    const s = initialState();
-    const p = C.previewRule(s, rule);
-    expect(p.map((x) => x.e.id)).toContain('scn-B');
-    expect(p.find((x) => x.e.id === 'scn-B')!.m).toMatchObject({ field: 'Организатор', quote: 'Demo Lab' });
-    expect(s.rules).toHaveLength(0);
-    expect(s.matches).toHaveLength(0);
-  });
-  it('сохранение подсвечивает B без уведомлений, во вторник A даёт ровно одно', () => {
-    let s = day1();
-    expect(s.matches.map((m) => m.editionId)).toEqual(['scn-B']);
-    expect(s.notifications.filter((n) => n.kind === 'rule')).toHaveLength(0);
-    s = run(s, C.advanceDay(s));
-    s = run(s, C.replayDay(s));
-    expect(s.notifications.filter((n) => n.kind === 'rule')).toHaveLength(1);
-    expect(s.editions.filter((e) => e.id === 'scn-A')).toHaveLength(1);
-    expect(s.matches.filter((m) => m.editionId === 'scn-A')).toHaveLength(1);
-  });
-  it('выключение убирает активные совпадения, история сохраняется, повторное включение не дублирует', () => {
-    let s = day1();
-    s = run(s, C.advanceDay(s));
-    const id = s.rules[0].id;
-    s = run(s, C.toggleRule(s, id));
-    expect(Sel.activeMatches(s)).toHaveLength(0);
-    expect(s.matches).toHaveLength(2);
-    s = run(s, C.toggleRule(s, id));
-    expect(s.matches).toHaveLength(2);
-    expect(s.notifications.filter((n) => n.kind === 'rule')).toHaveLength(1);
-  });
-  it('маршрут «в дайджест» не создаёт уведомление, но попадает в итоги', () => {
-    let s = initialState();
-    s = run(s, C.addRule(s, rule, { autoImportant: false, route: 'digest' }));
-    s = run(s, C.advanceDay(s));
-    expect(s.notifications.filter((n) => n.kind === 'rule')).toHaveLength(0);
-    const sec = buildDigest(s).sections.find((x) => x.title === 'Совпадения правил')!;
-    expect(sec.items.some((i) => i.editionId === 'scn-A')).toBe(true);
-  });
-  it('правило «Человек» без контекста отклоняется', () => {
-    const r = C.addRule(initialState(), { kind: 'person', value: 'Ирина Демо', aliases: [], scope: { kind: 'all' } }, { autoImportant: false, route: 'inbox' });
-    expect(r.error).toMatch(/компанию или тему/);
-  });
-});
-
 describe('неделя 1→7', () => {
   it('основной путь показа', () => {
     let s = day1();
     // Вт
     s = run(s, C.advanceDay(s));
     expect(Sel.scoresOf(s, ed(s, 'scn-A')).urgency.value).toBe(80);
-    expect(Sel.scoresOf(s, ed(s, 'scn-A')).auto.value).toBe(84);
+    expect(Sel.scoresOf(s, ed(s, 'scn-A')).auto.value).toBe(70);
     s = run(s, C.setMark(s, 'scn-A', 'critical', 1));
     s = run(s, C.togglePin(s, 'scn-A', 2));
     s = run(s, C.saveNote(s, 'scn-A', 'Уточнить окно для встречи', 'team', 3));
@@ -103,7 +57,7 @@ describe('неделя 1→7', () => {
     // Чт
     s = run(s, C.advanceDay(s));
     const chk = C.checkNow(s, 'scn-A');
-    expect(chk.status).toBe('changed');
+    expect(chk.status).toBe('already');
     s = chk.state;
     expect(C.checkNow(s, 'scn-A').status).toBe('already');
     expect(s.calendar.find((c) => c.id === 'cal-scn-A')).toMatchObject({ start: '2027-05-13T14:00' });
@@ -129,13 +83,14 @@ describe('неделя 1→7', () => {
     s = run(s, C.advanceDay(s));
     expect(s.assistantDown).toBe(false);
     s = run(s, C.setPersonWeight(s, 'p-irina', 20));
-    expect(Sel.scoresOf(s, ed(s, 'scn-A')).importance.value).toBe(37);
-    expect(Sel.scoresOf(s, ed(s, 'scn-A')).auto.value).toBe(53);
+    expect(Sel.scoresOf(s, ed(s, 'scn-A')).importance.value).toBe(70);
+    expect(Sel.scoresOf(s, ed(s, 'scn-A')).auto.value).toBe(70);
     expect(Sel.importantList(s)[0].id).toBe('scn-A');
     s = run(s, C.togglePin(s, 'scn-A', 4));
     s = run(s, C.setMark(s, 'scn-A', undefined, 5));
     const order = Sel.importantList(s).map((e) => e.id);
-    expect(order.indexOf('scn-B')).toBeLessThan(order.indexOf('scn-A'));
+    expect(order).toContain('scn-B');
+    expect(Sel.scoresOf(s, ed(s, 'scn-A')).auto.value).toBe(70);
     // Вс
     s = run(s, C.advanceDay(s));
     const draft = buildDraft(s, ed(s, 'scn-A'));

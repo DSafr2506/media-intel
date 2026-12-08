@@ -28,39 +28,19 @@ function ctx(over: Partial<PriorityContext> = {}): PriorityContext {
   };
 }
 
-describe('importance', () => {
-  it('даёт 79 для A и 61 для B при интересе AI и цели partnership', () => {
-    expect(importance(A, ctx()).value).toBe(79);
-    expect(importance(B, ctx()).value).toBe(61);
+describe('приоритет без отслеживания людей', () => {
+  it('темы дают 70, цели 30, оба признака 100', () => {
+    expect(importance(A, ctx()).value).toBe(70);
+    expect(importance(edition({ id: 'C', tags: ['partnership'] }), ctx()).value).toBe(30);
+    expect(importance(edition({ id: 'D', tags: ['ai', 'partnership'] }), ctx()).value).toBe(100);
   });
-  it('падает до 37 при весе Ирины 20', () => {
-    const c = ctx({ people: [{ ...people[0], weight: 20 }, people[1]] });
-    expect(importance(A, c).value).toBe(37);
+  it('изменение веса и участия людей не влияет на приоритет', () => {
+    const c = ctx({ people: [{ ...people[0], weight: 0 }], participations: [] });
+    expect(importance(A, c).value).toBe(importance(A, ctx()).value);
   });
-  it('announced умножает вес на 0.7, unverified обнуляет', () => {
-    const ann = ctx({ participations: [{ ...parts[0], status: 'announced' }] });
-    expect(importance(A, ann).value).toBe(Math.round(0.6 * 63 + 25));
-    const unv = ctx({ participations: [{ ...parts[0], status: 'unverified' }] });
-    expect(importance(A, unv).value).toBe(25);
-  });
-  it('несколько участников не раздувают балл — берётся максимум', () => {
-    const many = ctx({ participations: [...parts, { editionId: 'A', personId: 'p-maxim', role: 'speaker', status: 'confirmed', evidenceIds: [] }] });
-    expect(importance(A, many).value).toBe(79);
-  });
-});
-
-describe('autoScore', () => {
-  it('со структурным совпадением правила: A 84, B 71; после снижения веса A 53', () => {
-    const m = (id: string) => ({ ruleId: 'r', editionId: id, field: 'Организатор', quote: '', strength: 'structured' as const, matchedDay: 1, historical: true });
-    const c = ctx({ matches: [m('A'), m('B')] });
-    expect(autoScore(A, c).value).toBe(84);
-    expect(autoScore(B, c).value).toBe(71);
-    const low = { ...c, people: [{ ...people[0], weight: 20 }, people[1]] };
-    expect(autoScore(A, low).value).toBe(53);
-  });
-  it('текстовое совпадение даёт R=50', () => {
-    const c = ctx({ matches: [{ ruleId: 'r', editionId: 'A', field: 'Описание', quote: '', strength: 'text', matchedDay: 1, historical: false }] });
-    expect(autoScore(A, c).value).toBe(Math.round(0.75 * 79 + 12.5));
+  it('старые совпадения правил не влияют на балл', () => {
+    const c = ctx({ matches: [{ ruleId: 'old', editionId: 'A', field: 'Организатор', quote: '', strength: 'structured', matchedDay: 1, historical: true }] });
+    expect(autoScore(A, c).value).toBe(autoScore(A, ctx()).value);
   });
 });
 
@@ -99,8 +79,8 @@ describe('порядок «Важно» и «Срочно»', () => {
     const c = { ...low, marks: [{ editionId: 'A', userId: 'u', level: 'critical' as const, isPinned: true, updatedAt: 1 }] };
     expect(sortImportant([B, A], c).map((e) => e.id)).toEqual(['A', 'B']);
   });
-  it('после снятия пометки и закрепления B поднимается', () => {
-    expect(sortImportant([A, B], low).map((e) => e.id)).toEqual(['B', 'A']);
+  it('при равных баллах порядок стабилен по ID', () => {
+    expect(sortImportant([B, A], low).map((e) => e.id)).toEqual(['A', 'B']);
   });
   it('ручная пометка выше автоматического балла, уровни по порядку', () => {
     const c = { ...low, marks: [{ editionId: 'A', userId: 'u', level: 'interesting' as const, isPinned: false, updatedAt: 1 }] };

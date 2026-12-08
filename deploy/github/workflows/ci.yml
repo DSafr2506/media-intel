@@ -57,6 +57,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Серверные зависимости и тесты
+        working-directory: .
+        run: |
+          python -m pip install -r backend/requirements.lock
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p no:capture backend/tests -q
+
+      - name: Сервер каталога для браузерной проверки
+        working-directory: .
+        run: python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 > /tmp/media-intel-api.log 2>&1 &
+
       - name: Playwright
         run: |
           pip install playwright==1.63.0
@@ -64,6 +74,7 @@ jobs:
 
       - name: Браузерный прогон маршрута показа
         run: |
+          npx --yes wait-on@8 http-get://127.0.0.1:8000/api/health --timeout 30000
           npx vite preview --host 127.0.0.1 --port 4173 --strictPort &
           npx --yes wait-on@8 http://127.0.0.1:4173/ --timeout 30000
           python scripts/smoke.py http://127.0.0.1:4173/ smoke-shots

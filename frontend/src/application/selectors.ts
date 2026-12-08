@@ -104,7 +104,7 @@ export function scoresOf(s: DemoState, e: Edition) {
 export function importantList(s: DemoState, limit = 8): Edition[] {
   const c = priorityContext(s);
   const list = allEditions(s).filter(
-    (e) => e.eventStatus === 'active' && (markOf(s, e.id) || c.matches.some((m) => m.editionId === e.id) || autoScore(e, c).value > 0),
+    (e) => e.eventStatus === 'active' && (markOf(s, e.id) || autoScore(e, c).value > 0),
   );
   return sortImportant(list, c).slice(0, limit);
 }
@@ -167,7 +167,7 @@ export function taskSuggestions(s: DemoState): TaskSuggestion[] {
 }
 
 export function unreadCount(s: DemoState): number {
-  return s.notifications.filter((n) => !n.read).length;
+  return s.notifications.filter((n) => n.kind !== 'rule' && !n.read).length;
 }
 
 export function personEditions(s: DemoState, personId: string) {

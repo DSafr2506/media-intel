@@ -17,16 +17,18 @@ function memory(fail = false) {
 }
 
 describe('хранилище', () => {
-  it('сохраняет и восстанавливает день, пометки и правила', () => {
+  it('восстанавливает день и пометки, отключает старые отслеживания', () => {
     const mem = memory();
     const a = createStore(mem);
     a.dispatch(C.advanceDay);
     a.dispatch((s) => C.setMark(s, 'scn-A', 'critical', 1));
+    a.dispatch((s) => C.saveNote(s, 'scn-A', 'Сохранить контекст встречи', 'private', 1));
     a.dispatch((s) => C.addRule(s, { kind: 'company', value: 'Демо Лаб', aliases: [], scope: { kind: 'all' } }, { autoImportant: false, route: 'inbox' }));
     const b = createStore(mem);
     expect(b.get().state.day).toBe(2);
     expect(b.get().state.marks).toHaveLength(1);
-    expect(b.get().state.rules).toHaveLength(1);
+    expect(b.get().state.rules).toHaveLength(0);
+    expect(b.get().state.notes[0].body).toBe('Сохранить контекст встречи');
   });
   it('ошибка записи оставляет прежнее состояние и даёт повторить', () => {
     const mem = memory();

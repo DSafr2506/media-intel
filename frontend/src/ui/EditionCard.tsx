@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { DemoState } from '../application/state';
 import type { DecisionAction, Edition, MarkLevel } from '../domain/types';
 import {
-  activeMatches, decisionOf, evidenceById, evidenceFor, factOf, isRegistrationOpen, markOf, noteOf,
+  decisionOf, evidenceById, evidenceFor, factOf, isRegistrationOpen, markOf, noteOf,
   potentialConflicts, scoresOf, taskSuggestions, today,
 } from '../application/selectors';
 import * as C from '../application/commands';
@@ -30,7 +30,6 @@ export function EditionCard({ s, e }: { s: DemoState; e: Edition }) {
   const time = factOf(s, e.id, 'time');
   const mark = markOf(s, e.id);
   const decision = decisionOf(s, e.id);
-  const matches = activeMatches(s).filter((m) => m.editionId === e.id);
   const changes = s.changes.filter((c) => c.editionId === e.id);
   const people = s.participations.filter((p) => p.editionId === e.id);
   const deadline = s.deadlines.find((d) => d.editionId === e.id);
@@ -38,7 +37,6 @@ export function EditionCard({ s, e }: { s: DemoState; e: Edition }) {
   const suggestions = taskSuggestions(s).filter((t) => t.editionId === e.id);
   const potential = decision?.action === 'planning' ? [] : potentialConflicts(s, e);
   const sourceDown = evidenceFor(s, e).some((ev) => s.sources.find((x) => x.id === ev.sourceId)?.health === 'down');
-  const ruleById = new Map(s.rules.map((r) => [r.id, r]));
 
   return (
     <article aria-labelledby="card-title">
@@ -99,7 +97,7 @@ export function EditionCard({ s, e }: { s: DemoState; e: Edition }) {
                   const person = s.people.find((x) => x.id === p.personId)!;
                   return (
                     <div key={p.personId}>
-                      {person.name}, {p.role === 'speaker' ? 'спикер' : p.role === 'host' ? 'ведущий' : 'организатор'} · {p.status === 'confirmed' ? 'подтверждён' : 'анонсирован'} · вес {person.weight}
+                      {person.name}, {p.role === 'speaker' ? 'спикер' : p.role === 'host' ? 'ведущий' : 'организатор'} · {p.status === 'confirmed' ? 'подтверждён' : 'анонсирован'}
                     </div>
                   );
                 })}
@@ -150,9 +148,8 @@ export function EditionCard({ s, e }: { s: DemoState; e: Edition }) {
         <h3 id="why-h">Почему здесь</h3>
         <table className="score-table">
           <tbody>
-            <tr><td>Важность по людям и интересам</td><td>{sc.auto.I}</td></tr>
-            <tr><td className="hint">люди {Math.round(sc.importance.P)} · интересы {sc.importance.T} · цели {sc.importance.G}</td><td /></tr>
-            <tr><td>Совпадение с правилами</td><td>{sc.auto.R}</td></tr>
+            <tr><td>Соответствие темам и целям</td><td>{sc.auto.I}</td></tr>
+            <tr><td className="hint">темы {sc.importance.T} · цели {sc.importance.G}</td><td /></tr>
             <tr><td>Автоматический балл</td><td>{sc.auto.value}</td></tr>
             <tr><td>Срочность — {sc.urgency.reason}</td><td>{sc.urgency.value}</td></tr>
             <tr><td>Достоверность</td><td>{sc.confidence.label}</td></tr>
@@ -165,29 +162,9 @@ export function EditionCard({ s, e }: { s: DemoState; e: Edition }) {
       <MarkSection s={s} e={e} />
       <NoteSection s={s} e={e} />
 
-      {matches.length > 0 && (
-        <section className="card-section" aria-labelledby="match-h">
-          <h3 id="match-h">Совпадения с правилами</h3>
-          {matches.map((m) => {
-            const r = ruleById.get(m.ruleId)!;
-            return (
-              <div key={m.ruleId} className="stack" style={{ gap: '0.25rem' }}>
-                <span className="small">
-                  <strong>{C.ruleTitle(r)}</strong> · поле «{m.field}» · {m.strength === 'structured' ? 'структурное' : 'упоминание в тексте'}
-                  {r.autoImportant && <> · <span className="tag rule">Важно по правилу</span></>}
-                </span>
-                <blockquote className="quote" style={{ margin: 0 }}>
-                  {m.quote}
-                  <cite>{m.evidenceId ? evidenceById(s, m.evidenceId)?.quote : e.origin === 'registry' ? `Реестр, строка ${e.sourceRef?.row}` : 'Данные карточки'}</cite>
-                </blockquote>
-              </div>
-            );
-          })}
-        </section>
-      )}
-
       <section className="card-section" aria-labelledby="dec-h">
-        <h3 id="dec-h">Решение</h3>
+        <h3 id="dec-h">Моё участие</h3>
+        <p className="hint">В общий календарь мероприятие попадает автоматически при известной дате. Решение об участии нужно для проверки занятости.</p>
         <div className="row" role="group" aria-label="Решение по мероприятию">
           {DECISIONS.map(([a, label]) => (
             <button key={a} type="button" className="btn" aria-pressed={decision?.action === a} onClick={() => run((st) => C.setDecision(st, e.id, a))}>

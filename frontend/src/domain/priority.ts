@@ -13,7 +13,6 @@ export interface PriorityContext {
   today: string;
 }
 
-const STATUS_FACTOR = { confirmed: 1, announced: 0.7, unverified: 0, withdrawn: 0 } as const;
 
 function norm(tags: string[]): Set<string> {
   return new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean));
@@ -29,25 +28,14 @@ export interface Score {
   reasons: string[];
 }
 
-export function importance(e: Edition, c: PriorityContext): Score & { P: number; T: number; G: number } {
-  let P = 0;
-  let who = '';
-  for (const p of c.participations.filter((x) => x.editionId === e.id)) {
-    const person = c.people.find((x) => x.id === p.personId);
-    if (!person) continue;
-    const v = person.weight * STATUS_FACTOR[p.status];
-    if (v > P) {
-      P = v;
-      who = `${person.name} (вес ${person.weight}, ${p.status === 'confirmed' ? 'подтверждён' : 'анонсирован'})`;
-    }
-  }
+/** Приоритет задают темы и цели, без отслеживания конкретных людей. */
+export function importance(e: Edition, c: PriorityContext): Score & { T: number; G: number } {
   const T = intersects(e.tags, c.profile.interests) ? 100 : 0;
   const G = intersects(e.tags, c.profile.goals) ? 100 : 0;
   const reasons: string[] = [];
-  if (P > 0) reasons.push(`Люди: ${who}`);
-  if (T) reasons.push('Совпадает с интересами');
+  if (T) reasons.push('Совпадает с темами');
   if (G) reasons.push('Совпадает с целями');
-  return { value: Math.round(0.6 * P + 0.25 * T + 0.15 * G), P, T, G, reasons };
+  return { value: Math.round(0.7 * T + 0.3 * G), T, G, reasons };
 }
 
 function scale(days: number): number {
@@ -73,18 +61,9 @@ export function urgency(e: Edition, c: PriorityContext): { value: number; reason
   return { value: 0, reason: 'Нет известного срока' };
 }
 
-export function ruleRelevance(e: Edition, c: PriorityContext): number {
-  return c.matches
-    .filter((m) => m.editionId === e.id)
-    .reduce((r, m) => Math.max(r, m.strength === 'structured' ? 100 : 50), 0);
-}
-
-export function autoScore(e: Edition, c: PriorityContext): Score & { I: number; R: number } {
+export function autoScore(e: Edition, c: PriorityContext): Score & { I: number } {
   const imp = importance(e, c);
-  const R = ruleRelevance(e, c);
-  const reasons = [...imp.reasons];
-  if (R) reasons.push(R === 100 ? 'Совпало с правилом (структурное поле)' : 'Совпало с правилом (упоминание в тексте)');
-  return { value: Math.round(0.75 * imp.value + 0.25 * R), I: imp.value, R, reasons };
+  return { value: imp.value, I: imp.value, reasons: imp.reasons };
 }
 
 const LEVEL_RANK: Record<MarkLevel, number> = { critical: 3, important: 2, interesting: 1 };

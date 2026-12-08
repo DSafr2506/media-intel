@@ -1,0 +1,283 @@
+[
+  {
+    "service": "local",
+    "eventType": "meetup",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai"
+    ],
+    "start": "2027-05-11T19:00:00+03:00",
+    "end": "2027-05-11T21:00:00+03:00",
+    "sourceUrl": "https://events.example/ai-meetup",
+    "registrationUrl": "https://events.example/ai-meetup/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "11 мая 2027, 19:00–21:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-ai",
+    "title": "Митап: ИИ в продукте · демо",
+    "registrationDeadline": "2027-05-11T17:00:00+03:00"
+  },
+  {
+    "service": "local",
+    "eventType": "workshop",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "media",
+      "marketing"
+    ],
+    "start": "2027-05-13T18:30:00+03:00",
+    "end": "2027-05-13T20:30:00+03:00",
+    "sourceUrl": "https://events.example/media",
+    "registrationUrl": "https://events.example/media/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "13 мая 2027, 18:30–20:30 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-media",
+    "title": "Воркшоп: новые медиа · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "lecture",
+    "city": "spb",
+    "cityLabel": "Санкт-Петербург",
+    "address": "Санкт-Петербург, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai",
+      "recsys"
+    ],
+    "start": "2027-05-14T19:00:00+03:00",
+    "end": "2027-05-14T21:00:00+03:00",
+    "sourceUrl": "https://events.example/spb",
+    "registrationUrl": "https://events.example/spb/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "14 мая 2027, 19:00–21:00 МСК",
+      "location": "Санкт-Петербург, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-spb",
+    "title": "Лекция: рекомендательные системы · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "networking",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "startups",
+      "business"
+    ],
+    "start": "2027-05-15T12:00:00+03:00",
+    "end": "2027-05-15T15:00:00+03:00",
+    "sourceUrl": "https://events.example/network",
+    "registrationUrl": "https://events.example/network/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "15 мая 2027, 12:00–15:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-network",
+    "title": "Нетворкинг для стартапов · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "webinar",
+    "city": "online",
+    "cityLabel": "Онлайн",
+    "address": "",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai",
+      "it"
+    ],
+    "start": "2027-05-12T18:00:00+03:00",
+    "end": "2027-05-12T19:00:00+03:00",
+    "sourceUrl": "https://events.example/online",
+    "registrationUrl": "https://events.example/online/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "12 мая 2027, 18:00–19:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-online",
+    "title": "Вебинар: аналитика продукта · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "demo_day",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "startups"
+    ],
+    "start": null,
+    "end": null,
+    "sourceUrl": "https://events.example/pending",
+    "registrationUrl": "https://events.example/pending/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {},
+    "status": "pending",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-pending",
+    "title": "Демодень: дата уточняется · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "meetup",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai"
+    ],
+    "start": "2027-05-11T19:00:00+03:00",
+    "end": "2027-05-11T21:00:00+03:00",
+    "sourceUrl": "https://events.example/disputed",
+    "registrationUrl": "https://events.example/disputed/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "11 мая 2027, 19:00–21:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "disputed",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-disputed",
+    "title": "Митап: противоречивое время · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "meetup",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai"
+    ],
+    "start": "2027-05-11T19:00:00+03:00",
+    "end": "2027-05-11T21:00:00+03:00",
+    "sourceUrl": "https://events.example/cancelled",
+    "registrationUrl": "https://events.example/cancelled/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "11 мая 2027, 19:00–21:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "cancelled",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-cancelled",
+    "title": "Встреча сообщества: отменена · демо"
+  },
+  {
+    "service": "local",
+    "eventType": "meetup",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai"
+    ],
+    "start": "2027-05-11T19:00:00+03:00",
+    "end": "2027-05-11T21:00:00+03:00",
+    "sourceUrl": "https://events.example/stale",
+    "registrationUrl": "https://events.example/stale/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-01T08:00:00+03:00",
+    "evidence": {
+      "date": "11 мая 2027, 19:00–21:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "local-demo-stale",
+    "title": "Воркшоп: нужна перепроверка · демо"
+  },
+  {
+    "service": "conference",
+    "eventType": "summit",
+    "city": "moscow",
+    "cityLabel": "Москва",
+    "address": "Москва, демонстрационная площадка",
+    "venue": "Демо-площадка",
+    "topics": [
+      "ai"
+    ],
+    "start": "2027-05-12T10:00:00+03:00",
+    "end": "2027-05-12T18:00:00+03:00",
+    "sourceUrl": "https://events.example/summit",
+    "registrationUrl": "https://events.example/summit/register",
+    "sourceOfficial": true,
+    "checkedAt": "2027-05-10T08:00:00+03:00",
+    "evidence": {
+      "date": "12 мая 2027, 10:00–18:00 МСК",
+      "location": "Москва, демонстрационная площадка",
+      "status": "Регистрация открыта; проведение подтверждено"
+    },
+    "status": "active",
+    "price": "Бесплатно",
+    "description": "Вымышленный пример для проверки интерфейса и плана недели.",
+    "isDemo": true,
+    "id": "conference-demo",
+    "title": "Саммит прикладного ИИ · демо"
+  }
+]

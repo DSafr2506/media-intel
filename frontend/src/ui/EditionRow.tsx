@@ -1,6 +1,6 @@
 import type { Edition } from '../domain/types';
 import type { DemoState } from '../application/state';
-import { activeMatches, markOf, rangeOf, scoresOf } from '../application/selectors';
+import { markOf, rangeOf, scoresOf } from '../application/selectors';
 import { formatRange } from '../domain/time';
 import { ConfidenceTag, MarkBadges, OriginTag, useUi } from './common';
 
@@ -26,8 +26,6 @@ export function EditionRow({ s, e, show = 'auto' }: Props) {
   const { openEdition, selectedId } = useUi();
   const sc = scoresOf(s, e);
   const mark = markOf(s, e.id);
-  const ruleIds = new Set(activeMatches(s).filter((m) => m.editionId === e.id).map((m) => m.ruleId));
-  const auto = s.rules.some((r) => ruleIds.has(r.id) && r.autoImportant);
   const reasons = show === 'urgency' ? [sc.urgency.reason] : sc.auto.reasons;
   return (
     <button type="button" className="item" aria-current={selectedId === e.id} onClick={() => openEdition(e.id)}>
@@ -38,7 +36,6 @@ export function EditionRow({ s, e, show = 'auto' }: Props) {
         <OriginTag e={e} />
         <ConfidenceTag c={sc.confidence} />
         <MarkBadges level={mark?.level} pinned={mark?.isPinned} />
-        {ruleIds.size > 0 && <span className="tag rule">{auto ? 'Важно по правилу' : 'Совпало с правилом'}</span>}
       </span>
       {show !== 'none' && (
         <span className="reasons">

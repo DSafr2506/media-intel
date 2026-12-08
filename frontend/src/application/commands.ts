@@ -370,9 +370,8 @@ function applyDayInputs(s: DemoState) {
         notify(s, { id: 'ntf-deadline-a', kind: 'deadline', editionId: 'scn-A', severity: 'warning', text: 'Регистрация на «Форум прикладного ИИ · демо» закрывается завтра' });
     });
   }
+  if (s.day >= 4) applyThursdayRecheck(s);
   if (s.day >= 5) {
-    // Если «Проверить сейчас» пропустили, четверговый вход применяется перед пятничным пакетом.
-    applyThursdayRecheck(s);
     once('in-5-dispute', () => {
       s.evidence.push(structuredClone(S.evidenceA2));
       const fact = factOf(s, 'scn-A', 'time');

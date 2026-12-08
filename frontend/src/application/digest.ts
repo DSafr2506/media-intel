@@ -1,8 +1,7 @@
 import type { DemoState } from './state';
 import type { Edition, Evidence } from '../domain/types';
-import { allEditions, evidenceById, factOf, isRegistrationOpen, openConflicts, taskSuggestions, today, activeMatches } from './selectors';
+import { allEditions, evidenceById, factOf, isRegistrationOpen, openConflicts, taskSuggestions, today } from './selectors';
 import { formatDate } from '../domain/time';
-import { ruleTitle } from './commands';
 
 const DECISION_LABEL = { considering: 'Рассматриваю', planning: 'Планирую', skipping: 'Пропускаю' } as const;
 const LEVEL_LABEL = { critical: 'Критично', important: 'Важно', interesting: 'Интересно' } as const;
@@ -22,8 +21,6 @@ export function buildDigest(s: DemoState): Digest {
   const t = today(s);
   const fresh = s.editions.filter((e) => (e.arrivedDay ?? 1) > 1);
   const tasksOpen = s.tasks.filter((x) => x.status === 'open');
-  const ruleById = new Map(s.rules.map((r) => [r.id, r]));
-  const routed = activeMatches(s).filter((m) => !m.historical && ruleById.get(m.ruleId)?.route !== 'matchOnly');
 
   return {
     sections: [
@@ -50,14 +47,6 @@ export function buildDigest(s: DemoState): Digest {
         title: 'Мои пометки',
         empty: 'Пометок нет',
         items: s.marks.map((m) => ({ text: `${title(m.editionId)}: ${[m.isPinned ? 'закреплено' : '', m.level ? LEVEL_LABEL[m.level] : ''].filter(Boolean).join(', ')}`, editionId: m.editionId })),
-      },
-      {
-        title: 'Совпадения правил',
-        empty: 'Новых совпадений нет',
-        items: routed.map((m) => {
-          const r = ruleById.get(m.ruleId)!;
-          return { text: `${ruleTitle(r)} → ${title(m.editionId)} (${m.field}; ${r.route === 'digest' ? 'в дайджест' : 'в инбокс'})`, editionId: m.editionId };
-        }),
       },
       { title: 'Конфликты', empty: 'Конфликтов нет', items: openConflicts(s).map((c) => ({ text: `${c.a.title} пересекается с «${c.b.title}»`, editionId: c.a.editionId ?? c.b.editionId })) },
       {

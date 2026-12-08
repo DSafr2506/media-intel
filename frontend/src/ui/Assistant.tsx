@@ -62,7 +62,7 @@ function Answer({ s, cmd }: { s: DemoState; cmd: Cmd }) {
 
   if (cmd === 'important') {
     const list = importantList(s, 3);
-    if (!list.length) return <p>Важного пока нет. Поставьте пометку или добавьте правило.</p>;
+    if (!list.length) return <p>Важного пока нет. Выберите темы или поставьте пометку в карточке.</p>;
     return (
       <ul className="stack" style={{ gap: '0.4rem' }}>
         {list.map((e) => {

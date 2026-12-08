@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-08",
+  "order": "actual displayed image order in this chat",
+  "status": "awaiting user preference; application unchanged",
+  "options": [
+    {
+      "displayed_option": 1,
+      "file": "option-1.png"
+    },
+    {
+      "displayed_option": 2,
+      "file": "option-2.png"
+    },
+    {
+      "displayed_option": 3,
+      "file": "option-3.png"
+    }
+  ]
+}

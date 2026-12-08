@@ -7,31 +7,48 @@ import { registryInfo } from '../data/registry';
 import { dayDate, formatDate, LAST_DAY, weekday } from '../domain/time';
 import { ConfirmButton, UiContext, type View } from './common';
 import { Today } from './Today';
+import { CatalogProvider, useCatalog } from '../application/catalog-api';
+import { LocalEvents, SourceEventCard } from './LocalEvents';
+import { TelegramPlan } from './TelegramPlan';
 import { Events } from './Events';
 import { EditionCard } from './EditionCard';
-import { Watch } from './Watch';
-import { People } from './People';
+import { CollectionSettings } from './CollectionSettings';
 import { CalendarTasks } from './CalendarTasks';
 import { Inbox } from './Inbox';
 import { Assistant, DigestView } from './Assistant';
 
 const NAV: [View, string][] = [
   ['today', 'Сегодня'],
-  ['events', 'Мероприятия'],
-  ['watch', 'Слежу за…'],
-  ['people', 'Люди и интересы'],
-  ['calendar', 'Календарь и задачи'],
+  ['events', 'Конференции'],
+  ['local', 'Ивенты рядом'],
+  ['calendar', 'Календарь конференций'],
+  ['telegram', 'Telegram-план'],
   ['inbox', 'Уведомления'],
   ['summary', 'Итоги недели'],
+  ['settings', 'Сбор и интеграции'],
 ];
 
 export function App() {
+  return <CatalogProvider><Workspace /></CatalogProvider>;
+}
+
+function Workspace() {
+  const { entries: remoteEntries } = useCatalog();
   const { state: s, status } = useStore();
-  const [view, setView] = useState<View>('today');
+  const [view, setView] = useState<View>(() => { const hash = window.location.hash.slice(1); return NAV.some(([v]) => v === hash) ? hash as View : 'today'; });
   const [panel, setPanel] = useState<{ mode: 'card'; id: string } | { mode: 'assistant' } | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const navigate = () => {
+      const hash = window.location.hash.slice(1);
+      if (NAV.some(([v]) => v === hash)) { setView(hash as View); setPanel(null); }
+    };
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, []);
 
   const open = (p: NonNullable<typeof panel>) => {
     opener.current = document.activeElement as HTMLElement;
@@ -56,6 +73,7 @@ export function App() {
   }, [status.message]);
 
   const selected = panel?.mode === 'card' ? allEditions(s).find((e) => e.id === panel.id) : undefined;
+  const selectedRemote = panel?.mode === 'card' ? remoteEntries.find((e) => e.id === panel.id) : undefined;
   const unread = unreadCount(s);
   const conflictsN = openConflicts(s).length;
 
@@ -63,6 +81,8 @@ export function App() {
     view,
     setView: (v: View) => {
       setView(v);
+      if (v === 'local' || v === 'telegram') setPanel(null);
+      window.history.replaceState(null, '', `#${v}`);
       mainRef.current?.focus();
     },
     openEdition: (id: string) => open({ mode: 'card', id }),
@@ -74,7 +94,7 @@ export function App() {
     <UiContext.Provider value={ui}>
       <div className="app">
         <div className="demo-strip">
-          <strong>Демонстрационный режим · события недели симулируются</strong>
+          <strong>Локальный прототип · сценарная неделя — демо</strong>
           <span>
             {registryInfo.loaded ? `Реестр: снимок ${registryInfo.snapshotId?.slice(0, 8)}…, ${registryInfo.summary?.total} записей` : 'Снимок не загружен'} · Данные хранятся только в этом браузере
           </span>
@@ -82,7 +102,7 @@ export function App() {
         <div className="topbar">
           <div className="brand">
             <h1 style={{ fontSize: '1.05rem' }}>AI Event Intelligence</h1>
-            <p>Органайзер мероприятий · {s.profile.name}</p>
+            <p>Конференции · Ивенты · Telegram</p>
           </div>
           <ol className="week" aria-label="Неделя сценария">
             {Array.from({ length: LAST_DAY }, (_, i) => {
@@ -108,10 +128,10 @@ export function App() {
             <button type="button" className="btn primary" disabled={s.day >= LAST_DAY} onClick={() => store.dispatch(C.advanceDay)}>
               {s.day >= LAST_DAY ? 'Неделя завершена' : 'Следующий день'}
             </button>
-            <ConfirmButton label="Сбросить демо" confirmLabel="Сбросить к первому дню" warning="Пометки, заметки, правила и решения удалятся." onConfirm={() => { store.reset(initialState()); setPanel(null); setView('today'); }} />
+            <ConfirmButton label="Сбросить демо" confirmLabel="Сбросить к первому дню" warning="Пометки, заметки и решения удалятся." onConfirm={() => { store.reset(initialState()); setPanel(null); setView('today'); }} />
           </div>
         </div>
-        <div className="body">
+        <div className={`body ${view === 'local' || view === 'telegram' ? 'service-wide' : ''}`}>
           <nav className="nav" aria-label="Разделы">
             {NAV.map(([v, label]) => (
               <button key={v} type="button" aria-current={view === v ? 'page' : undefined} onClick={() => ui.setView(v)}>
@@ -128,8 +148,9 @@ export function App() {
             <Banners />
             {view === 'today' && <Today s={s} />}
             {view === 'events' && <Events s={s} />}
-            {view === 'watch' && <Watch s={s} />}
-            {view === 'people' && <People s={s} />}
+            {view === 'local' && <LocalEvents />}
+            {view === 'telegram' && <TelegramPlan />}
+            {view === 'settings' && <CollectionSettings s={s} />}
             {view === 'calendar' && <CalendarTasks s={s} />}
             {view === 'inbox' && <Inbox s={s} />}
             {view === 'summary' && (
@@ -137,7 +158,7 @@ export function App() {
                 <header>
                   <div>
                     <h1>Итоги недели</h1>
-                    <p>Собраны из текущего состояния: решения, задачи, изменения, пометки и совпадения. Текст заметок не включается</p>
+                    <p>Собраны из текущего состояния: решения, задачи, изменения, пометки. Текст заметок не включается</p>
                   </div>
                 </header>
                 <div className="panel" style={{ padding: '0 0.9rem' }}>
@@ -160,7 +181,7 @@ export function App() {
               </div>
             )}
             {panel?.mode === 'assistant' && <Assistant s={s} />}
-            {panel?.mode === 'card' && (selected ? <EditionCard s={s} e={selected} /> : <p className="inspector-empty">Мероприятие не найдено. Возможно, демо было сброшено.</p>)}
+            {panel?.mode === 'card' && (selected ? <EditionCard s={s} e={selected} /> : selectedRemote ? <SourceEventCard entry={selectedRemote} /> : <p className="inspector-empty">Мероприятие не найдено. Возможно, демо было сброшено.</p>)}
             {!panel && <p className="inspector-empty">Выберите мероприятие, чтобы увидеть источники, причины приоритета и действия.</p>}
           </aside>
         </div>

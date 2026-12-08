@@ -1,18 +1,23 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { DemoState } from '../application/state';
-import { activeMatches, allEditions, markOf } from '../application/selectors';
+import { allEditions, markOf } from '../application/selectors';
 import { addManualEdition, type ManualInput } from '../application/commands';
 import { registryInfo } from '../data/registry';
+import { useCatalog } from '../application/catalog-api';
+import { eventTime } from '../domain/local-events';
 import { normalize } from '../domain/rules';
 import { EditionRow } from './EditionRow';
 import { run, useUi } from './common';
 
-const EMPTY_FILTERS = { q: '', geo: '', stage: '', rel: '', mine: false, matched: false };
+const EMPTY_FILTERS = { q: '', geo: '', stage: '', rel: '', mine: false };
 
 export function Events({ s }: { s: DemoState }) {
+  const { entries: remote, connected } = useCatalog();
+  const { openEdition, setView } = useUi();
+  const liveConferences = remote.filter((e) => e.service === 'conference' && !e.id.startsWith('registry-'));
+  const [tab, setTab] = useState<'registry' | 'live'>('registry');
   const [f, setF] = useState(EMPTY_FILTERS);
   const [adding, setAdding] = useState(false);
-  const matched = useMemo(() => new Set(activeMatches(s).map((m) => m.editionId)), [s]);
   const all = allEditions(s);
   const values = (k: 'geography' | 'stage' | 'reliabilityLabel') => [...new Set(all.map((e) => e[k]).filter(Boolean) as string[])].sort();
 
@@ -26,7 +31,6 @@ export function Events({ s }: { s: DemoState }) {
     if (f.stage && e.stage !== f.stage) return false;
     if (f.rel && e.reliabilityLabel !== f.rel) return false;
     if (f.mine && !markOf(s, e.id)) return false;
-    if (f.matched && !matched.has(e.id)) return false;
     return true;
   });
   const filtered = JSON.stringify(f) !== JSON.stringify(EMPTY_FILTERS);
@@ -36,7 +40,8 @@ export function Events({ s }: { s: DemoState }) {
     <>
       <header>
         <div>
-          <h1>Мероприятия</h1>
+          <p className="eyebrow">Сервис 1 · заблаговременное планирование</p>
+          <h1>Конференции и саммиты</h1>
           <p>
             {registryInfo.loaded && sum
               ? `Снимок реестра: ${sum.total} записей (РФ ${sum.geography['РФ'] ?? 0}, зарубежные ${sum.geography['Зарубежные'] ?? 0}, уточняется ${sum.geography['Уточняется'] ?? 0}). Лист «Китай» сверен: ${sum.china.matched} из ${sum.china.rows} уже в основном списке`
@@ -47,6 +52,15 @@ export function Events({ s }: { s: DemoState }) {
           {adding ? 'Скрыть форму' : 'Добавить мероприятие'}
         </button>
       </header>
+      <div className="row" style={{ marginBottom: '1rem' }}>
+        <button type="button" className="btn" aria-pressed={tab === 'registry'} onClick={() => setTab('registry')}>Реестр конференций · 186</button>
+        <button type="button" className="btn" aria-pressed={tab === 'live'} onClick={() => setTab('live')}>Обновления из первоисточников · {liveConferences.length}</button>
+        <button type="button" className="btn quiet" onClick={() => setView('local')}>Найти митап или лекцию рядом</button>
+      </div>
+      {tab === 'live' && <div className="panel" style={{ padding: '1rem', marginBottom: '1rem' }}>
+        {!liveConferences.length ? <div className="empty">{connected ? 'Анонсов из подключённых первоисточников пока нет. Добавьте официальные страницы в «Сбор и интеграции».' : 'Сервер сбора недоступен. Реестр остаётся доступен.'}</div> : <ul className="list">{liveConferences.map((e) => <li key={e.id}><button className="item" type="button" onClick={() => openEdition(e.id)}><span className="item-title">{e.title}</span><span className="item-meta">{eventTime(e.start)} · {e.cityLabel || e.city} · {e.verificationReason}</span></button></li>)}</ul>}
+      </div>}
+      {tab === 'registry' && <>
       {adding && <ManualForm s={s} onDone={() => setAdding(false)} />}
       <form className="filters" role="search" onSubmit={(e) => e.preventDefault()}>
         <label className="search">
@@ -78,9 +92,7 @@ export function Events({ s }: { s: DemoState }) {
           <button type="button" className="btn" aria-pressed={f.mine} onClick={() => setF({ ...f, mine: !f.mine })}>
             Мои важные
           </button>
-          <button type="button" className="btn" aria-pressed={f.matched} onClick={() => setF({ ...f, matched: !f.matched })}>
-            Совпало с правилами
-          </button>
+
         </div>
       </form>
       <p className="small muted" role="status" aria-live="polite">
@@ -104,6 +116,7 @@ export function Events({ s }: { s: DemoState }) {
           )}
         </div>
       )}
+      </>}
     </>
   );
 }

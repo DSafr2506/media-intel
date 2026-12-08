@@ -7,7 +7,8 @@ const KIND_LABEL = { rule: 'Правило', change: 'Изменение', dispu
 
 export function Inbox({ s }: { s: DemoState }) {
   const { openEdition } = useUi();
-  const unread = s.notifications.filter((n) => !n.read).length;
+  const notifications = s.notifications.filter((n) => n.kind !== 'rule');
+  const unread = notifications.filter((n) => !n.read).length;
   return (
     <>
       <header>
@@ -21,11 +22,11 @@ export function Inbox({ s }: { s: DemoState }) {
           </button>
         )}
       </header>
-      {s.notifications.length === 0 ? (
-        <div className="empty">Уведомлений пока нет. Они появятся, когда придут новые сведения или сработает правило.</div>
+      {notifications.length === 0 ? (
+        <div className="empty">Уведомлений пока нет. Они появятся, когда придут новые сведения об изменениях мероприятия.</div>
       ) : (
         <ul className="list panel" style={{ padding: '0 0.9rem' }}>
-          {s.notifications.map((n) => (
+          {notifications.map((n) => (
             <li key={n.id}>
               <button
                 type="button"

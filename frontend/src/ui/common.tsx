@@ -6,7 +6,7 @@ import { sourceLabel } from '../application/selectors';
 import { store } from '../application/store';
 import type { Result } from '../application/commands';
 
-export type View = 'today' | 'events' | 'watch' | 'people' | 'calendar' | 'inbox' | 'summary';
+export type View = 'today' | 'events' | 'local' | 'telegram' | 'settings' | 'calendar' | 'inbox' | 'summary';
 
 export interface UiApi {
   view: View;
