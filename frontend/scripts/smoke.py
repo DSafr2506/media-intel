@@ -62,7 +62,7 @@ with sync_playwright() as p:
     expect(main.get_by_label("Город")).to_have_value("moscow")
     main.get_by_label("Город").select_option("spb")
     main.get_by_role("button", name="Лекция: рекомендательные системы").click()
-    expect(main.get_by_text("Санкт-Петербург, демонстрационная площадка", exact=False)).to_be_visible()
+    expect(main.get_by_text("Санкт-Петербург · Санкт-Петербург, демонстрационная площадка", exact=True)).to_be_visible()
     shot(page, "03b-spb")
     page.get_by_role("navigation").get_by_role("button", name="Telegram-план").click()
     main.get_by_role("button", name="Сформировать план").click()
