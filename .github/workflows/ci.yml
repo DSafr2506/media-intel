@@ -87,7 +87,7 @@ jobs:
 
       - name: Скриншоты прогона
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smoke-screenshots
           path: frontend/smoke-shots
@@ -152,7 +152,7 @@ jobs:
             sleep 1
           done
           python frontend/scripts/service-smoke.py http://127.0.0.1:8001/ frontend/team-shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: team-service-screenshots
@@ -172,7 +172,7 @@ jobs:
         env:
           MAC_UNIVERSAL: '1'
         run: ./apps/mac-calendar/build.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mac-calendar-unsigned-for-distribution
           path: apps/mac-calendar/dist/MediaIntelCalendar.zip
