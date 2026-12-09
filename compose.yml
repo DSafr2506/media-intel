@@ -1,0 +1,89 @@
+name: media-intel
+x-service: &service
+  build: .
+  image: media-intel:local
+  restart: unless-stopped
+  environment: &environment
+    SERVICE_ENV: production
+    DATABASE_URL: postgresql+psycopg://mediaintel:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/mediaintel
+    PUBLIC_APP_URL: https://${DOMAIN:?Set DOMAIN}
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    MODEL_URL: http://model:8080/v1
+    MODEL_NAME: qwen3-4b
+    MODEL_ENABLED: ${MODEL_ENABLED:-false}
+    MODEL_API_KEY: ${MODEL_API_KEY:-}
+    MODEL_TIMEOUT_SECONDS: ${MODEL_TIMEOUT_SECONDS:-180}
+  depends_on:
+    db:
+      condition: service_healthy
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp]
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mediaintel
+      POSTGRES_USER: mediaintel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U mediaintel -d mediaintel]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *service
+    restart: 'no'
+    command: [python, -m, backend.service.cli, migrate]
+  api:
+    <<: *service
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/live', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+  worker:
+    <<: *service
+    command: [python, -m, backend.service.worker]
+    stop_grace_period: ${WORKER_STOP_GRACE:-210s}
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN}
+    ports: ['80:80', '443:443']
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    depends_on: [api]
+  model:
+    image: media-intel-model:756aea7
+    build:
+      context: .
+      dockerfile: Dockerfile.model
+    profiles: [models]
+    environment:
+      LLAMA_API_KEY: ${MODEL_API_KEY:-}
+      LLAMA_ARG_CORS_ORIGINS: localhost
+    restart: unless-stopped
+    volumes:
+      - ./models:/models:ro
+    command: [-m, /models/extraction.gguf, --alias, qwen3-4b, --host, 0.0.0.0, --port, '8080', -c, '8192', --parallel, '1']
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+volumes:
+  database:
+  certificates:
+  caddy_config:
