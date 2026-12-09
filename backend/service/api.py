@@ -20,6 +20,7 @@ from .config import Config
 from .storage import Storage
 from .identity import Identity, digest, stamp, identifier, now
 from .planning import Planning, PlanInput
+from .overview import Overview, OverviewPreferences
 from .calendar import calendar_feed, snapshot
 from .models import MODEL_CANDIDATES
 
@@ -77,6 +78,10 @@ class Review(BaseModel):
     evidence: dict[Literal["date", "location", "status"], str]
 
 
+class FeedOptions(BaseModel):
+    mode: Literal["plan", "overview"] = "plan"
+
+
 class Pair(BaseModel):
     token: str = Field(max_length=128, repr=False)
     name: str = Field(default="Mac", min_length=1, max_length=100)
@@ -120,6 +125,7 @@ def create_service(config=None):
             app.state.db = db
             app.state.identity = Identity(db, config)
             app.state.planning = Planning(db, app.state.identity)
+            app.state.overview = Overview(db, app.state.planning)
             yield
         finally:
             db.close()
@@ -395,22 +401,50 @@ def create_service(config=None):
     def plan(event_id: str, value: PlanInput, request: Request):
         return app.state.planning.put(user(request)["id"], event_id, value)
 
-    @app.post("/api/me/feed")
-    def feed_create(request: Request):
+    @app.get("/api/me/overview")
+    def overview(request: Request):
+        return app.state.overview.preview(user(request)["id"])
+
+    @app.put("/api/me/overview/preferences")
+    def overview_preferences(value: OverviewPreferences, request: Request):
         actor = user(request)
+        result = app.state.overview.save(actor["id"], value)
+        app.state.identity.audit(actor["id"], "overview.preferences", actor["id"])
+        return result
+
+    def remove_feed(user_id, mode):
+        with app.state.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM feeds WHERE user_id=?", (user_id,)
+            ).fetchall()
+            for row in rows:
+                if app.state.db.get_setting("feed-mode:" + row["id"], "plan") == mode:
+                    conn.execute("DELETE FROM feeds WHERE id=?", (row["id"],))
+                    conn.execute(
+                        "DELETE FROM settings WHERE key=?", ("feed-mode:" + row["id"],)
+                    )
+
+    @app.post("/api/me/feed")
+    def feed_create(request: Request, value: FeedOptions | None = None):
+        actor = user(request)
+        mode = value.mode if value else "plan"
         token = secrets.token_urlsafe(32)
         with app.state.db.connect() as conn:
-            conn.execute("DELETE FROM feeds WHERE user_id=?", (actor["id"],))
+            app.state.db.lock(conn, 20261218)
+            remove_feed(actor["id"], mode)
             conn.execute(
                 "INSERT INTO feeds(id,user_id,created_at) VALUES(?,?,?)",
                 (digest(token), actor["id"], stamp()),
             )
-        return {"url": config.public_url + "/calendar/" + token + ".ics"}
+            app.state.db.setting("feed-mode:" + digest(token), mode)
+        return {"url": config.public_url + "/calendar/" + token + ".ics", "mode": mode}
 
     @app.delete("/api/me/feed")
-    def feed_delete(request: Request):
+    def feed_delete(request: Request, mode: Literal["plan", "overview"] = "plan"):
+        actor = user(request)
         with app.state.db.connect() as conn:
-            conn.execute("DELETE FROM feeds WHERE user_id=?", (user(request)["id"],))
+            app.state.db.lock(conn, 20261218)
+            remove_feed(actor["id"], mode)
         return {"ok": True}
 
     @app.get("/calendar/{token}.ics")
@@ -422,7 +456,14 @@ def create_service(config=None):
             ).fetchone()
         if not row:
             raise HTTPException(404, "Подписка недоступна")
-        body = calendar_feed(app.state.planning.calendar_entries(row["user_id"]))
+        mode = app.state.db.get_setting("feed-mode:" + digest(token), "plan")
+        if mode == "overview":
+            body = calendar_feed(
+                app.state.overview.calendar_entries(row["user_id"]),
+                title="Media Intel · Обзор",
+            )
+        else:
+            body = calendar_feed(app.state.planning.calendar_entries(row["user_id"]))
         etag = '"' + hashlib.sha256(body.encode()).hexdigest() + '"'
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"ETag": etag})

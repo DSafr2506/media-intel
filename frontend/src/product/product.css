@@ -423,3 +423,27 @@
   color: var(--action);
   padding: 0.5rem 0;
 }
+
+.product .overview-events {
+  padding-left: 1.2rem;
+}
+.product .overview-events li {
+  margin: 1rem 0;
+}
+.product .overview-link {
+  color: var(--accent, #245bd6);
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.product .overview-message {
+  font-weight: 400;
+  min-height: 240px;
+  resize: vertical;
+  font-size: 14px;
+  line-height: 1.6;
+}

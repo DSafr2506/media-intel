@@ -39,6 +39,17 @@ with sync_playwright() as p:
     assert response.status==200
     assert 'BEGIN:VCALENDAR' in response.text() and 'PRIVATE BROWSER NOTE' not in response.text()
     page.screenshot(path=str(shots/'settings.png'))
+    page.get_by_role('navigation').get_by_role('button',name='Обзор',exact=True).click()
+    expect(page.get_by_role('heading',name='Обзор мероприятий',exact=True)).to_be_visible()
+    expect(page.get_by_role('button',name='ТЕСТ · Встреча по ИИ',exact=True)).to_be_visible()
+    template=page.get_by_role('textbox',name='Сообщение 1 из 1').input_value()
+    assert 'ТЕСТ · Встреча по ИИ' in template and 'PRIVATE BROWSER NOTE' not in template
+    page.get_by_role('button',name='Создать ссылку обзора',exact=True).click()
+    overview_link=page.get_by_label('Ссылка календаря обзора').input_value()
+    overview_response=page.request.get(overview_link)
+    assert overview_response.status==200 and 'TRANSP:TRANSPARENT' in overview_response.text()
+    assert page.request.get(link).status==200
+    page.screenshot(path=str(shots/'overview.png'))
     page.set_viewport_size({'width':390,'height':844})
     page.get_by_role('navigation').get_by_role('button',name='Ивенты',exact=True).click()
     page.get_by_role('button',name='ТЕСТ · Встреча по ИИ',exact=False).click()

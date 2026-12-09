@@ -333,3 +333,75 @@ def test_ical_folding_and_escaping():
     assert all(len(line.encode()) <= 75 for line in body.split("\r\n"))
     assert "\r\nBAD:" not in body
     assert "LOCATION:a\\,b\\;c" in body
+
+
+def test_overview_live_catalog_preferences_and_independent_feeds(service):
+    from datetime import timedelta
+
+    client, db, identity, admin_id, config = service
+    item = Entry.model_validate(db.rows("entries")[0])
+    at = datetime.now(timezone.utc)
+    start = at + timedelta(days=1)
+    item = item.model_copy(
+        update={
+            "start": start.isoformat(),
+            "end": (start + timedelta(hours=2)).isoformat(),
+            "checkedAt": at.isoformat(),
+        }
+    )
+    db.put("entries", item.id, item.model_dump())
+    assert client.get("/api/me/overview").json()["eventCount"] == 1
+    assert (
+        client.put(
+            "/api/me/plans/real",
+            json={"decision": "going", "note": "PRIVATE SECRET", "revision": 0},
+        ).status_code
+        == 200
+    )
+    plan = client.post("/api/me/feed").json()["url"]
+    overview = client.post("/api/me/feed", json={"mode": "overview"}).json()["url"]
+    response = client.get(overview)
+    assert response.status_code == 200
+    assert "TRANSP:TRANSPARENT" in response.text
+    assert "PRIVATE SECRET" not in response.text
+    assert "TRANSP:OPAQUE" in client.get(plan).text
+    new = item.model_copy(
+        update={"id": "automatic", "title": "Новый ивент без личного решения"}
+    )
+    db.put("entries", new.id, new.model_dump())
+    assert "automatic@media-intel" in client.get(overview).text
+    assert "automatic@media-intel" not in client.get(plan).text
+    digest = client.get("/api/me/overview").json()
+    assert digest["eventCount"] == 2 and "PRIVATE SECRET" not in str(digest)
+    prefs = {"cities": ["spb"], "topics": [], "revision": 0}
+    assert (
+        client.put("/api/me/overview/preferences", json=prefs).json()["eventCount"] == 0
+    )
+    assert client.put("/api/me/overview/preferences", json=prefs).status_code == 409
+    assert "BEGIN:VEVENT" not in client.get(overview).text
+    assert (
+        client.put(
+            "/api/me/overview/preferences", json={"cities": [], "revision": 1}
+        ).status_code
+        == 422
+    )
+    with member_client(client, db, identity, config) as other:
+        auth = other.post(
+            "/api/auth/login",
+            json={"email": "member@example.org", "password": PASSWORD},
+        ).json()
+        other.headers["X-CSRF-Token"] = auth["csrf"]
+        assert other.get("/api/me/overview").json()["preferences"]["cities"] == [
+            "moscow",
+            "spb",
+        ]
+        other.delete("/api/me/feed?mode=overview")
+        assert client.get(overview).status_code == 200
+    replacement = client.post("/api/me/feed", json={"mode": "overview"}).json()["url"]
+    assert client.get(overview).status_code == 404
+    assert client.get(plan).status_code == 200
+    assert client.delete("/api/me/feed?mode=overview").status_code == 200
+    assert client.get(replacement).status_code == 404
+    assert client.get(plan).status_code == 200
+    client.cookies.clear()
+    assert client.get("/api/me/overview").status_code == 401

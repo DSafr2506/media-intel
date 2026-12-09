@@ -55,13 +55,13 @@ def snapshot(entries):
     return values
 
 
-def calendar_feed(entries):
+def calendar_feed(entries, title="Media Intel"):
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//Media Intel//Calendar//RU",
         "CALSCALE:GREGORIAN",
-        "X-WR-CALNAME:Media Intel",
+        "X-WR-CALNAME:" + escape(title),
     ]
     for entry in entries:
         modified = max(
@@ -87,7 +87,7 @@ def calendar_feed(entries):
             f"SUMMARY:{escape(entry['title'])}",
             f"LOCATION:{escape(entry['address'])}",
             f"URL:{escape(entry['sourceUrl'])}",
-            "TRANSP:OPAQUE",
+            "TRANSP:TRANSPARENT" if entry.get("transparent") else "TRANSP:OPAQUE",
             "STATUS:CANCELLED" if entry["cancelled"] else "STATUS:CONFIRMED",
             "END:VEVENT",
         ]

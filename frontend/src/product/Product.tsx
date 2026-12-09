@@ -7,6 +7,7 @@ import {
   EVENT_TYPES,
 } from "../domain/local-events";
 import { ApiError, request, setCsrf } from "./api";
+import { Overview } from "./Overview";
 import { Connections } from "./Connections";
 import { Administration } from "./Administration";
 import "./product.css";
@@ -222,7 +223,7 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
 
 function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [view, setView] = useState<
-    "conference" | "local" | "plan" | "settings"
+    "conference" | "local" | "plan" | "settings" | "overview"
   >("conference");
   const [entries, setEntries] = useState<LiveEntry[]>([]),
     [state, setState] = useState<State | null>(null);
@@ -307,6 +308,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         <nav aria-label="Разделы рабочего сервиса">
           {(
             [
+              ["overview", "Обзор"],
               ["conference", "Конференции"],
               ["local", "Ивенты"],
               ["plan", "Мой план"],
@@ -362,14 +364,18 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                   ? "Ивенты рядом"
                   : view === "plan"
                     ? "Мой план"
-                    : "Настройки"}
+                    : view === "overview"
+                      ? "Обзор мероприятий"
+                      : "Настройки"}
             </h1>
             <p className="muted">
               {view === "plan"
                 ? "Сохранённые мероприятия и ваше участие."
                 : view === "settings"
                   ? "Подключения, календарь и управление командой."
-                  : "События по вашим направлениям. Статус проверки виден в каждой карточке."}
+                  : view === "overview"
+                    ? "Ближайшие мероприятия и готовое сообщение для команды."
+                    : "События по вашим направлениям. Статус проверки виден в каждой карточке."}
             </p>
           </div>
           <div className="small muted">
@@ -384,7 +390,13 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             </button>
           </div>
         )}
-        {view === "settings" ? (
+        {view === "overview" ? (
+          <Overview
+            onOpen={(id) =>
+              setSelected(entries.find((entry) => entry.id === id) ?? null)
+            }
+          />
+        ) : view === "settings" ? (
           <>
             <Connections state={state} refresh={refresh} />
             {user.role !== "member" && (

@@ -1,5 +1,6 @@
 """Only for the isolated browser test database, never a production bootstrap."""
 
+from datetime import timedelta
 from backend.service.config import Config
 from backend.service.storage import Storage
 from backend.service.cli import migrate
@@ -24,6 +25,9 @@ def main():
             "browser-test-password-2026",
             "Тестовый администратор",
         )
+        start = (current_time() + timedelta(days=1)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
         event = Entry(
             id="browser-event",
             title="ТЕСТ · Встреча по ИИ",
@@ -31,15 +35,15 @@ def main():
             eventType="meetup",
             city="moscow",
             address="ТЕСТ · Москва, площадка",
-            start="2027-01-15T10:00:00+03:00",
-            end="2027-01-15T12:00:00+03:00",
+            start=start.isoformat(),
+            end=(start + timedelta(hours=2)).isoformat(),
             topics=["ai"],
             sourceUrl="https://example.org/test-event",
             sourceOfficial=True,
             status="active",
             checkedAt=current_time().isoformat(),
             evidence={
-                "date": "15 января 10:00–12:00",
+                "date": start.isoformat(),
                 "location": "ТЕСТ · Москва",
                 "status": "Регистрация открыта",
             },
