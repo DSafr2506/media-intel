@@ -1,0 +1,756 @@
+import hashlib
+import json
+import logging
+import secrets
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+from fastapi import FastAPI, Request, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from backend.app.catalog import Entry, public_entry
+from backend.app.collector import SourceSpec, public_host
+from backend.app.plans import weekly_plan
+from .config import Config
+from .storage import Storage
+from .identity import Identity, digest, stamp, identifier, now
+from .planning import Planning, PlanInput
+from .overview import Overview, OverviewPreferences
+from .calendar import calendar_feed, snapshot
+from .models import MODEL_CANDIDATES
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Login(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128, repr=False)
+
+
+class Join(Login):
+    token: str = Field(max_length=128, repr=False)
+    name: str = Field(min_length=1, max_length=100)
+
+
+class Invite(BaseModel):
+    role: Literal["member", "editor"] = "member"
+
+
+class PasswordChange(BaseModel):
+    token: str = Field(default="", max_length=128, repr=False)
+    password: str = Field(min_length=12, max_length=128, repr=False)
+
+
+class Subscription(BaseModel):
+    cities: list[Literal["moscow", "spb", "online"]] = Field(min_length=1, max_length=3)
+    services: list[Literal["conference", "local"]] = Field(min_length=1, max_length=2)
+    topics: list[
+        Literal[
+            "ai",
+            "recsys",
+            "it",
+            "startups",
+            "marketing",
+            "media",
+            "business",
+            "science",
+        ]
+    ] = Field(default_factory=list, max_length=8)
+    active: bool = True
+
+
+class SourceInput(SourceSpec):
+    discover: bool = True
+
+
+class Review(BaseModel):
+    revision: str = Field(max_length=128)
+    confirmed: Literal[True]
+    start: str | None
+    end: str | None
+    address: str = Field(max_length=1000)
+    status: Literal["active", "cancelled", "pending", "disputed"]
+    evidence: dict[Literal["date", "location", "status"], str]
+
+
+class FeedOptions(BaseModel):
+    mode: Literal["plan", "overview"] = "plan"
+
+
+class Pair(BaseModel):
+    token: str = Field(max_length=128, repr=False)
+    name: str = Field(default="Mac", min_length=1, max_length=100)
+
+
+class DeviceResult(BaseModel):
+    id: str = Field(max_length=128)
+    revision: str = Field(max_length=128)
+    status: Literal["applied", "removed", "conflict", "error"]
+    externalId: str = Field(default="", max_length=1000)
+    overlap: bool = False
+
+
+class Acknowledge(BaseModel):
+    results: list[DeviceResult] = Field(max_length=500)
+
+
+def revision(entry):
+    return hashlib.sha256(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def create_service(config=None):
+    config = config or Config.from_env()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        db = Storage(config.database_url.get_secret_value())
+        try:
+            db.ready()
+            if config.environment == "production" and db.get_setting(
+                "test_seed", False
+            ):
+                raise RuntimeError("Test-seeded databases cannot be used in production")
+            if (
+                config.environment == "production"
+                and not (ROOT / "frontend/dist/assets").is_dir()
+            ):
+                raise RuntimeError("Build the frontend before starting production")
+            app.state.db = db
+            app.state.identity = Identity(db, config)
+            app.state.planning = Planning(db, app.state.identity)
+            app.state.overview = Overview(db, app.state.planning)
+            yield
+        finally:
+            db.close()
+
+    app = FastAPI(title="Media Intel", lifespan=lifespan, docs_url=None, redoc_url=None)
+    host = urlsplit(config.public_url).hostname
+    hosts = (
+        [host]
+        if config.environment == "production"
+        else [host, "127.0.0.1", "localhost", "testserver"]
+    )
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+
+    @app.middleware("http")
+    async def security(request, call_next):
+        request_id = identifier()
+        allowed = {config.public_url.rstrip("/")}
+        if config.environment != "production":
+            allowed.update(
+                {"http://127.0.0.1:5173", "http://localhost:5173", "http://testserver"}
+            )
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin and origin not in allowed:
+                return JSONResponse({"detail": "Недопустимый источник запроса"}, 403)
+            length, chunks = 0, []
+            async for chunk in request.stream():
+                length += len(chunk)
+                if length > 262144:
+                    return JSONResponse({"detail": "Слишком большой запрос"}, 413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            logging.getLogger("media_intel").error(
+                "request_failed id=%s type=%s", request_id, type(exc).__name__
+            )
+            response = JSONResponse(
+                {
+                    "detail": "Внутренняя ошибка. Повторите запрос позже.",
+                    "requestId": request_id,
+                },
+                500,
+            )
+        response.headers.update(
+            {
+                "X-Request-ID": request_id,
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            }
+        )
+        if config.environment == "production":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, exc):
+        return JSONResponse(
+            {
+                "detail": [
+                    {"loc": e["loc"], "msg": e["msg"], "type": e["type"]}
+                    for e in exc.errors()
+                ]
+            },
+            422,
+        )
+
+    def user(request):
+        return app.state.identity.require(request)
+
+    def editor(request):
+        actor = user(request)
+        if actor["role"] not in ("admin", "editor"):
+            raise HTTPException(403, "Нужны права редактора")
+        return actor
+
+    def admin(request):
+        actor = user(request)
+        if actor["role"] != "admin":
+            raise HTTPException(403, "Нужны права администратора")
+        return actor
+
+    def device(request):
+        header = request.headers.get("authorization", "")
+        if not header.startswith("Bearer "):
+            raise HTTPException(401, "Подключите устройство заново")
+        with app.state.db.connect() as conn:
+            row = conn.execute(
+                "SELECT d.* FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=? AND u.active=1",
+                (digest(header[7:]),),
+            ).fetchone()
+            if not row:
+                raise HTTPException(401, "Устройство отключено")
+            conn.execute(
+                "UPDATE devices SET last_seen=? WHERE id=?", (stamp(), row["id"])
+            )
+        return row
+
+    @app.get("/api/system")
+    def system():
+        return {
+            "mode": "team",
+            "version": "1.0",
+            "calendarDownload": (
+                ROOT / "apps/mac-calendar/dist/MediaIntelCalendar.zip"
+            ).is_file(),
+        }
+
+    @app.get("/api/health/live")
+    def live():
+        return {"ok": True}
+
+    @app.get("/api/health/ready")
+    def ready():
+        try:
+            app.state.db.ready()
+            worker = app.state.db.get_setting("worker", {})
+            fresh = (
+                worker.get("lastSeen", "") > (now() - timedelta(seconds=90)).isoformat()
+            )
+            ok = config.environment != "production" or fresh
+            return JSONResponse({"ok": ok, "worker": fresh}, 200 if ok else 503)
+        except Exception:
+            return JSONResponse({"ok": False}, 503)
+
+    @app.post("/api/auth/login")
+    def login(value: Login, request: Request, response: Response):
+        token, csrf, actor = app.state.identity.login(
+            value.email,
+            value.password,
+            request.client.host if request.client else "unknown",
+        )
+        response.set_cookie(
+            "media_session",
+            token,
+            max_age=config.session_hours * 3600,
+            httponly=True,
+            secure=config.environment == "production",
+            samesite="lax",
+            path="/",
+        )
+        return {**actor, "csrf": csrf}
+
+    @app.post("/api/auth/join", status_code=201)
+    def join(value: Join):
+        app.state.identity.accept(value.token, value.email, value.password, value.name)
+        return {"ok": True}
+
+    @app.post("/api/auth/reset")
+    def reset(value: PasswordChange):
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn)
+            target = app.state.identity.consume_pairing(value.token, "password", conn)
+            conn.execute(
+                "UPDATE users SET password=? WHERE id=?",
+                (app.state.identity.hasher.hash(value.password), target),
+            )
+            conn.execute("DELETE FROM sessions WHERE user_id=?", (target,))
+            app.state.identity.audit(target, "password.reset", target)
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    def me(request: Request):
+        return user(request)
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, response: Response):
+        user(request)
+        with app.state.db.connect() as conn:
+            conn.execute(
+                "DELETE FROM sessions WHERE id=?",
+                (digest(request.cookies.get("media_session", "")),),
+            )
+        response.delete_cookie("media_session", path="/")
+        return {"ok": True}
+
+    @app.get("/api/events")
+    def events(request: Request):
+        user(request)
+        return {
+            "entries": [
+                {**public_entry(e), "revision": revision(e.model_dump())}
+                for e in app.state.planning.entries()
+            ],
+            "asOf": stamp(),
+        }
+
+    @app.get("/api/events/{event_id}/history")
+    def history(event_id: str, request: Request):
+        user(request)
+        with app.state.db.connect() as conn:
+            return {
+                "revisions": [
+                    {"entry": json.loads(r["payload"]), "observedAt": r["observed_at"]}
+                    for r in conn.execute(
+                        "SELECT payload,observed_at FROM event_revisions WHERE event_id=? ORDER BY observed_at DESC LIMIT 50",
+                        (event_id,),
+                    )
+                ]
+            }
+
+    @app.put("/api/events/{event_id}/review")
+    def review(event_id: str, value: Review, request: Request):
+        actor = editor(request)
+        if any(len(v) > 2000 for v in value.evidence.values()):
+            raise HTTPException(422, "Цитата слишком длинная")
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn, 20261211)
+            row = conn.execute(
+                "SELECT payload FROM entries WHERE id=?", (event_id,)
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Мероприятие не найдено")
+            original = Entry.model_validate_json(row["payload"])
+            if revision(original.model_dump()) != value.revision:
+                raise HTTPException(409, "Карточка изменилась. Обновите данные.")
+            if not original.sourceOfficial:
+                raise HTTPException(
+                    422, "Сначала подключите подтверждённый первоисточник"
+                )
+            try:
+                entry = Entry.model_validate(
+                    {
+                        **original.model_dump(),
+                        **value.model_dump(exclude={"revision", "confirmed"}),
+                        "checkedAt": stamp(),
+                        "evidence": {
+                            **original.evidence,
+                            **value.evidence,
+                            "reviewedDocumentHash": original.evidence.get(
+                                "documentHash", ""
+                            ),
+                        },
+                    }
+                )
+            except ValueError:
+                raise HTTPException(
+                    422, "Проверьте даты, часовой пояс и порядок начала/окончания"
+                )
+            app.state.db.put("entries", entry.id, entry.model_dump())
+            conn.execute(
+                "INSERT INTO event_revisions(id,event_id,payload,observed_at) VALUES(?,?,?,?)",
+                (
+                    identifier(),
+                    entry.id,
+                    json.dumps(entry.model_dump(), ensure_ascii=False),
+                    stamp(),
+                ),
+            )
+            # Queue through the existing bot without constructing a delivery worker.
+            from backend.app.telegram import NotificationQueue
+
+            with app.state.db.connect() as c:
+                allowed = {
+                    r["chat_id"]
+                    for r in c.execute(
+                        "SELECT t.chat_id FROM telegram_links t JOIN users u ON u.id=t.user_id WHERE u.active=1"
+                    )
+                }
+            NotificationQueue(app.state.db, allowed).queue_change(original, entry)
+            app.state.identity.audit(actor["id"], "event.review", entry.id)
+        return public_entry(entry)
+
+    @app.get("/api/me/state")
+    def state(request: Request):
+        return app.state.planning.state(user(request)["id"])
+
+    @app.put("/api/me/plans/{event_id}")
+    def plan(event_id: str, value: PlanInput, request: Request):
+        return app.state.planning.put(user(request)["id"], event_id, value)
+
+    @app.get("/api/me/overview")
+    def overview(request: Request):
+        return app.state.overview.preview(user(request)["id"])
+
+    @app.put("/api/me/overview/preferences")
+    def overview_preferences(value: OverviewPreferences, request: Request):
+        actor = user(request)
+        result = app.state.overview.save(actor["id"], value)
+        app.state.identity.audit(actor["id"], "overview.preferences", actor["id"])
+        return result
+
+    def remove_feed(user_id, mode):
+        with app.state.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM feeds WHERE user_id=?", (user_id,)
+            ).fetchall()
+            for row in rows:
+                if app.state.db.get_setting("feed-mode:" + row["id"], "plan") == mode:
+                    conn.execute("DELETE FROM feeds WHERE id=?", (row["id"],))
+                    conn.execute(
+                        "DELETE FROM settings WHERE key=?", ("feed-mode:" + row["id"],)
+                    )
+
+    @app.post("/api/me/feed")
+    def feed_create(request: Request, value: FeedOptions | None = None):
+        actor = user(request)
+        mode = value.mode if value else "plan"
+        token = secrets.token_urlsafe(32)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn, 20261218)
+            remove_feed(actor["id"], mode)
+            conn.execute(
+                "INSERT INTO feeds(id,user_id,created_at) VALUES(?,?,?)",
+                (digest(token), actor["id"], stamp()),
+            )
+            app.state.db.setting("feed-mode:" + digest(token), mode)
+        return {"url": config.public_url + "/calendar/" + token + ".ics", "mode": mode}
+
+    @app.delete("/api/me/feed")
+    def feed_delete(request: Request, mode: Literal["plan", "overview"] = "plan"):
+        actor = user(request)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn, 20261218)
+            remove_feed(actor["id"], mode)
+        return {"ok": True}
+
+    @app.get("/calendar/{token}.ics")
+    def feed(token: str, request: Request):
+        with app.state.db.connect() as conn:
+            row = conn.execute(
+                "SELECT f.user_id FROM feeds f JOIN users u ON u.id=f.user_id WHERE f.id=? AND u.active=1",
+                (digest(token),),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "Подписка недоступна")
+        mode = app.state.db.get_setting("feed-mode:" + digest(token), "plan")
+        if mode == "overview":
+            body = calendar_feed(
+                app.state.overview.calendar_entries(row["user_id"]),
+                title="Media Intel · Обзор",
+            )
+        else:
+            body = calendar_feed(app.state.planning.calendar_entries(row["user_id"]))
+        etag = '"' + hashlib.sha256(body.encode()).hexdigest() + '"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(
+            body, media_type="text/calendar; charset=utf-8", headers={"ETag": etag}
+        )
+
+    @app.get("/api/sources")
+    def sources(request: Request):
+        editor(request)
+        return {"sources": app.state.db.rows("sources")}
+
+    @app.post("/api/sources", status_code=201)
+    def source_create(value: SourceInput, request: Request):
+        actor = admin(request)
+        if not value.official:
+            raise HTTPException(422, "Подтвердите первоисточник организатора")
+        try:
+            public_host(value.url)
+        except (ValueError, OSError):
+            raise HTTPException(422, "Нужна публичная HTTPS-страница")
+        key = digest(value.url)[:20]
+        previous = next((r for r in app.state.db.rows("sources") if r["id"] == key), {})
+        app.state.db.put(
+            "sources",
+            key,
+            {
+                **previous,
+                **value.model_dump(),
+                "id": key,
+                "enabled": True,
+                "status": "queued",
+                "nextRun": stamp(),
+            },
+        )
+        app.state.identity.audit(actor["id"], "source.add", key)
+        return {"ok": True}
+
+    @app.post("/api/sources/{source_id}/{action}")
+    def source_action(
+        source_id: str, action: Literal["collect", "disable"], request: Request
+    ):
+        actor = admin(request)
+        row = next(
+            (r for r in app.state.db.rows("sources") if r["id"] == source_id), None
+        )
+        if not row:
+            raise HTTPException(404, "Источник не найден")
+        row.update(
+            {"nextRun": stamp(), "status": "queued"}
+            if action == "collect"
+            else {"enabled": False, "status": "disabled"}
+        )
+        app.state.db.put("sources", source_id, row)
+        app.state.identity.audit(actor["id"], "source." + action, source_id)
+        return {"ok": True}
+
+    @app.post("/api/me/telegram/link")
+    def telegram_pair(request: Request):
+        actor = user(request)
+        status = app.state.db.get_setting("worker", {}).get("bot", {})
+        username = status.get("username", "")
+        if not config.telegram_token.get_secret_value() or not username:
+            raise HTTPException(
+                503, "Бот ещё не готов. Проверьте запуск фонового обработчика."
+            )
+        token = app.state.identity.pairing(actor["id"], "telegram")
+        return {"url": f"https://t.me/{username}?start={token}"}
+
+    @app.put("/api/me/telegram")
+    def subscription(value: Subscription, request: Request):
+        actor = user(request)
+        with app.state.db.connect() as conn:
+            row = conn.execute(
+                "SELECT chat_id FROM telegram_links WHERE user_id=?", (actor["id"],)
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "Сначала подключите Telegram")
+            app.state.db.put(
+                "subscribers",
+                row["chat_id"],
+                {"chatId": row["chat_id"], **value.model_dump()},
+            )
+        return app.state.planning.state(actor["id"])
+
+    @app.delete("/api/me/telegram")
+    def telegram_unlink(request: Request):
+        actor = user(request)
+        with app.state.db.connect() as conn:
+            row = conn.execute(
+                "SELECT chat_id FROM telegram_links WHERE user_id=?", (actor["id"],)
+            ).fetchone()
+            if row:
+                conn.execute(
+                    "DELETE FROM subscribers WHERE chat_id=?", (row["chat_id"],)
+                )
+            conn.execute("DELETE FROM telegram_links WHERE user_id=?", (actor["id"],))
+        return {"ok": True}
+
+    @app.post("/api/me/device/link")
+    def device_link(request: Request):
+        return {
+            "token": app.state.identity.pairing(user(request)["id"], "device"),
+            "expiresIn": 600,
+        }
+
+    @app.delete("/api/me/device")
+    def device_unlink(request: Request):
+        with app.state.db.connect() as conn:
+            conn.execute("DELETE FROM devices WHERE user_id=?", (user(request)["id"],))
+        return {"ok": True}
+
+    @app.post("/api/device/pair")
+    def device_pair(value: Pair):
+        token = secrets.token_urlsafe(32)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn)
+            user_id = app.state.identity.consume_pairing(value.token, "device", conn)
+            conn.execute("DELETE FROM devices WHERE user_id=?", (user_id,))
+            conn.execute(
+                "INSERT INTO devices(id,user_id,name,created_at) VALUES(?,?,?,?)",
+                (digest(token), user_id, value.name, stamp()),
+            )
+        return {"token": token}
+
+    @app.get("/api/device/snapshot")
+    def device_snapshot(request: Request):
+        actor = device(request)
+        return {
+            "entries": snapshot(app.state.planning.calendar_entries(actor["user_id"])),
+            "asOf": stamp(),
+        }
+
+    @app.post("/api/device/ack")
+    def device_ack(value: Acknowledge, request: Request):
+        actor = device(request)
+        expected = {
+            e["id"]: e["revision"]
+            for e in snapshot(app.state.planning.calendar_entries(actor["user_id"]))
+        }
+        valid = [
+            r.model_dump() for r in value.results if expected.get(r.id) == r.revision
+        ]
+        app.state.db.setting(
+            "device-result:" + actor["user_id"], {"results": valid, "asOf": stamp()}
+        )
+        return {"ok": True, "accepted": len(valid)}
+
+    @app.get("/api/admin/users")
+    def users(request: Request):
+        admin(request)
+        with app.state.db.connect() as conn:
+            return {
+                "users": [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT id,email,name,role,active FROM users ORDER BY created_at"
+                    )
+                ]
+            }
+
+    @app.post("/api/admin/invites")
+    def invite(value: Invite, request: Request):
+        token = app.state.identity.invite(admin(request), value.role)
+        return {"url": config.public_url + "/#join=" + token}
+
+    @app.post("/api/admin/users/{user_id}/reset")
+    def reset_link(user_id: str, request: Request):
+        actor = admin(request)
+        with app.state.db.connect() as conn:
+            if not conn.execute(
+                "SELECT id FROM users WHERE id=? AND active=1", (user_id,)
+            ).fetchone():
+                raise HTTPException(404, "Аккаунт не найден")
+        token = app.state.identity.pairing(user_id, "password")
+        app.state.identity.audit(actor["id"], "password.reset-link", user_id)
+        return {"url": config.public_url + "/#reset=" + token}
+
+    @app.delete("/api/admin/users/{user_id}")
+    def disable_user(user_id: str, request: Request):
+        actor = admin(request)
+        if actor["id"] == user_id:
+            raise HTTPException(409, "Нельзя отключить собственный аккаунт")
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn)
+            conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+            conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+            conn.execute("DELETE FROM devices WHERE user_id=?", (user_id,))
+            conn.execute("DELETE FROM feeds WHERE user_id=?", (user_id,))
+            conn.execute("DELETE FROM pairings WHERE user_id=?", (user_id,))
+            linked = conn.execute(
+                "SELECT chat_id FROM telegram_links WHERE user_id=?", (user_id,)
+            ).fetchone()
+            if linked:
+                conn.execute(
+                    "DELETE FROM subscribers WHERE chat_id=?", (linked["chat_id"],)
+                )
+            conn.execute("DELETE FROM telegram_links WHERE user_id=?", (user_id,))
+            app.state.identity.audit(actor["id"], "user.disable", user_id)
+        return {"ok": True}
+
+    @app.post("/api/admin/users/{user_id}/enable")
+    def enable_user(user_id: str, request: Request):
+        actor = admin(request)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn)
+            target = conn.execute(
+                "SELECT active FROM users WHERE id=?", (user_id,)
+            ).fetchone()
+            if not target:
+                raise HTTPException(404, "Аккаунт не найден")
+            if (
+                not target["active"]
+                and conn.execute(
+                    "SELECT COUNT(*) n FROM users WHERE active=1"
+                ).fetchone()["n"]
+                >= 10
+            ):
+                raise HTTPException(409, "Достигнут лимит 10 участников")
+            conn.execute("UPDATE users SET active=1 WHERE id=?", (user_id,))
+            app.state.identity.audit(actor["id"], "user.enable", user_id)
+        return {"ok": True}
+
+    @app.get("/api/admin/status")
+    def status(request: Request):
+        admin(request)
+        return {
+            "worker": app.state.db.get_setting("worker", {}),
+            "models": MODEL_CANDIDATES,
+            "modelEnabled": config.model_enabled,
+            "modelName": config.model_name,
+        }
+
+    @app.post("/api/me/weekly-plan")
+    def weekly(request: Request):
+        actor = user(request)
+        state = app.state.planning.state(actor["id"])
+        settings = state["telegram"] or {
+            "cities": ["moscow"],
+            "services": ["conference", "local"],
+            "topics": [],
+        }
+        from backend.app.catalog import MSK
+
+        return weekly_plan(
+            app.state.planning.entries(),
+            settings,
+            now().astimezone(MSK).date(),
+            now(),
+            config.public_url,
+        )
+
+    @app.get("/downloads/MediaIntelCalendar.zip")
+    def download_calendar():
+        path = ROOT / "apps/mac-calendar/dist/MediaIntelCalendar.zip"
+        if not path.is_file():
+            raise HTTPException(404, "Сборка помощника пока не опубликована")
+        return FileResponse(
+            path, media_type="application/zip", filename="MediaIntelCalendar.zip"
+        )
+
+    dist = ROOT / "frontend/dist"
+    if dist.exists():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=dist / "assets", check_dir=False),
+            name="assets",
+        )
+
+        @app.get("/", response_class=HTMLResponse)
+        def index():
+            return (
+                (dist / "index.html")
+                .read_text()
+                .replace(
+                    '<html lang="ru">',
+                    '<html lang="ru" data-mode="team" data-environment="'
+                    + config.environment
+                    + '">',
+                )
+                .replace(
+                    "<title>AI Event Intelligence · демо</title>",
+                    "<title>Media Intel — мероприятия команды</title>",
+                )
+            )
+
+    return app
+
+
+app = create_service()

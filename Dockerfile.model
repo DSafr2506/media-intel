@@ -1,0 +1,11 @@
+FROM debian:bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake g++ ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG LLAMA_REVISION=756aea708a097e27c1aa437c4f1a2059c592ab8a
+WORKDIR /src
+RUN git init && git remote add origin https://github.com/ggml-org/llama.cpp.git && git fetch --depth 1 origin "$LLAMA_REVISION" && git checkout --detach FETCH_HEAD
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF && cmake --build build --target llama-server -j 2
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/* && useradd --uid 10002 --create-home model
+COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
+USER model
+ENTRYPOINT ["llama-server"]
