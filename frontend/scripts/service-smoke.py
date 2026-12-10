@@ -33,6 +33,8 @@ with sync_playwright() as p:
     expect(page.get_by_label('Заметка',exact=True)).to_have_value('PRIVATE BROWSER NOTE')
     page.keyboard.press('Escape')
     page.get_by_role('navigation').get_by_role('button',name='Настройки',exact=True).click()
+    expect(page.get_by_role('heading',name='Google Calendar',exact=True)).to_be_visible()
+    expect(page.get_by_text('Подключение появится после настройки Google администратором.',exact=False)).to_be_visible()
     page.get_by_role('button',name='Создать или заменить ссылку').click()
     link=page.get_by_label('Персональная ссылка').input_value()
     response=page.request.get(link)

@@ -18,10 +18,30 @@ class Config(BaseModel):
     model_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
     model_enabled: bool = False
     model_timeout_seconds: int = Field(default=180, ge=15, le=600)
+    google_client_id: str = ""
+    google_client_secret: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False
+    )
+    google_token_key: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False
+    )
     session_hours: int = Field(default=24, ge=1, le=168)
 
     @model_validator(mode="after")
     def validate_deployment(self):
+        google = [
+            bool(self.google_client_id),
+            bool(self.google_client_secret.get_secret_value()),
+            bool(self.google_token_key.get_secret_value()),
+        ]
+        if any(google) and not all(google):
+            raise ValueError(
+                "Google requires client ID, client secret and token encryption key"
+            )
+        if all(google):
+            from cryptography.fernet import Fernet
+
+            Fernet(self.google_token_key.get_secret_value().encode())
         url = urlsplit(self.public_url)
         if (
             not url.hostname
@@ -64,5 +84,8 @@ class Config(BaseModel):
             model_name=os.getenv("MODEL_NAME", "qwen3-4b"),
             model_timeout_seconds=os.getenv("MODEL_TIMEOUT_SECONDS", "180"),
             model_enabled=os.getenv("MODEL_ENABLED", "false"),
+            google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
+            google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", ""),
+            google_token_key=os.getenv("GOOGLE_TOKEN_KEY", ""),
             session_hours=os.getenv("SESSION_HOURS", "24"),
         )

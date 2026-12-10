@@ -150,7 +150,7 @@ def test_model_candidates_never_self_verify_and_quotes_must_exist(monkeypatch):
     source = SourceSpec(url="https://example.org/event", official=True)
     now = datetime.now(timezone.utc)
     entries = gateway.extract(
-        "<p>15 января. Улица 1. Регистрация открыта</p>", source, now
+        "<p>AI Meetup. 15 января. Улица 1. Регистрация открыта</p>", source, now
     )
     assert entries[0].status == "pending"
     assert verification(entries[0])[0] == "pending"

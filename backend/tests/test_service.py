@@ -405,3 +405,12 @@ def test_overview_live_catalog_preferences_and_independent_feeds(service):
     assert client.get(plan).status_code == 200
     client.cookies.clear()
     assert client.get("/api/me/overview").status_code == 401
+
+
+def test_ai_draft_requires_auth_csrf_and_enabled_runtime(service):
+    client, *_ = service
+    assert client.post("/api/me/overview/draft", json={}).status_code == 503
+    client.headers.pop("X-CSRF-Token")
+    assert client.post("/api/me/overview/draft", json={}).status_code == 403
+    client.cookies.clear()
+    assert client.post("/api/me/overview/draft", json={}).status_code == 401

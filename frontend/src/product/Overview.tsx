@@ -4,7 +4,17 @@ import type { LiveEntry } from "./Product";
 import { CITY_LABELS, TOPICS, entryWhen } from "../domain/local-events";
 
 type Preferences = { cities: string[]; topics: string[]; revision: number };
+type AutoDraft = {
+  status: string;
+  parts?: string[];
+  asOf?: string;
+  model?: string;
+  reviewRequired?: boolean;
+};
 type Digest = {
+  aiAvailable?: boolean;
+  aiDraft?: AutoDraft;
+  aiWeek?: AutoDraft;
   preferences: Preferences;
   asOf: string;
   conferenceStart: string;
@@ -218,13 +228,61 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
           })}{" "}
           МСК. Большие подборки разделены на сообщения.
         </p>
-        {data.parts.map((part, i) => (
+        <p className="small muted">
+          Сообщение готовится ИИ автоматически в фоне. Даты и ссылки
+          подставляются из проверенных карточек.
+        </p>
+        {!data.aiAvailable ? (
+          <p className="notice">
+            ИИ не запущен. Пока показан автоматически собранный шаблон.
+          </p>
+        ) : data.aiDraft?.status === "ready" ? (
+          <p role="status">
+            ИИ-обзор обновлён{" "}
+            {data.aiDraft.asOf &&
+              new Date(data.aiDraft.asOf).toLocaleString("ru-RU")}
+            .
+          </p>
+        ) : (
+          <p role="status">
+            {data.aiDraft?.status === "error"
+              ? "ИИ временно недоступен. Сервер повторит подготовку автоматически."
+              : "ИИ готовит обзор. Он появится автоматически после обработки."}
+          </p>
+        )}
+        <details>
+          <summary>Обзор на ближайшую неделю</summary>
+          {data.aiWeek?.status === "ready" ? (
+            data.aiWeek.parts?.map((part, i) => (
+              <label key={i}>
+                Недельный обзор {i + 1}
+                <textarea
+                  readOnly
+                  value={part}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+              </label>
+            ))
+          ) : (
+            <p>Недельный обзор готовится автоматически.</p>
+          )}
+        </details>
+        {(data.aiDraft?.status === "ready"
+          ? (data.aiDraft.parts ?? data.parts)
+          : data.parts
+        ).map((part, i) => (
           <div key={i}>
             <label>
-              Сообщение {i + 1} из {data.parts.length}
+              Сообщение {i + 1} из{" "}
+              {
+                (data.aiDraft?.status === "ready"
+                  ? (data.aiDraft.parts ?? data.parts)
+                  : data.parts
+                ).length
+              }
               <textarea
                 className="overview-message"
-                aria-label={`Сообщение ${i + 1} из ${data.parts.length}`}
+                aria-label={`Сообщение ${i + 1} из ${(data.aiDraft?.status === "ready" ? (data.aiDraft.parts ?? data.parts) : data.parts).length}`}
                 readOnly
                 value={part}
                 onFocus={(e) => e.currentTarget.select()}

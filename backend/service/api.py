@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
+from fastapi.responses import JSONResponse, HTMLResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -23,6 +23,20 @@ from .planning import Planning, PlanInput
 from .overview import Overview, OverviewPreferences
 from .calendar import calendar_feed, snapshot
 from .models import MODEL_CANDIDATES
+from .google_calendar import GoogleCalendar
+
+
+class OAuthAccessFilter(logging.Filter):
+    def filter(self, record):
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            args = list(record.args)
+            if str(args[2]).split("?")[0] == "/api/me/google/callback":
+                args[2] = "/api/me/google/callback"
+                record.args = tuple(args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(OAuthAccessFilter())
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -82,6 +96,10 @@ class FeedOptions(BaseModel):
     mode: Literal["plan", "overview"] = "plan"
 
 
+class GoogleOptions(FeedOptions):
+    target: Literal["app", "primary"] = "primary"
+
+
 class Pair(BaseModel):
     token: str = Field(max_length=128, repr=False)
     name: str = Field(default="Mac", min_length=1, max_length=100)
@@ -126,6 +144,9 @@ def create_service(config=None):
             app.state.identity = Identity(db, config)
             app.state.planning = Planning(db, app.state.identity)
             app.state.overview = Overview(db, app.state.planning)
+            app.state.google = GoogleCalendar(
+                db, config, app.state.planning, app.state.overview
+            )
             yield
         finally:
             db.close()
@@ -401,9 +422,47 @@ def create_service(config=None):
     def plan(event_id: str, value: PlanInput, request: Request):
         return app.state.planning.put(user(request)["id"], event_id, value)
 
+    @app.get("/api/me/google")
+    def google_status(request: Request):
+        return app.state.google.status(user(request)["id"])
+
+    @app.post("/api/me/google/connect")
+    def google_connect(value: GoogleOptions, request: Request):
+        return app.state.google.start(user(request), value.mode, value.target)
+
+    @app.get("/api/me/google/callback")
+    def google_callback(
+        request: Request, state: str = "", code: str = "", error: str = ""
+    ):
+        actor = user(request)
+        app.state.google.callback(actor, state, code, denied=bool(error))
+        return RedirectResponse(
+            "/?google=" + ("denied" if error else "connected"), status_code=303
+        )
+
+    @app.delete("/api/me/google")
+    def google_disconnect(request: Request):
+        app.state.google.disconnect(user(request)["id"])
+        return {"ok": True}
+
+    @app.post("/api/me/overview/draft")
+    def overview_draft(request: Request):
+        from .drafts import generate_draft
+
+        actor = user(request)
+        return generate_draft(config, app.state.overview.preview(actor["id"]))
+
     @app.get("/api/me/overview")
     def overview(request: Request):
-        return app.state.overview.preview(user(request)["id"])
+        actor = user(request)
+        return {
+            **app.state.overview.preview(actor["id"]),
+            "aiAvailable": config.model_enabled,
+            "aiDraft": app.state.db.get_setting(
+                "ai-digest:" + actor["id"] + ":overview"
+            ),
+            "aiWeek": app.state.db.get_setting("ai-digest:" + actor["id"] + ":week"),
+        }
 
     @app.put("/api/me/overview/preferences")
     def overview_preferences(value: OverviewPreferences, request: Request):
@@ -649,6 +708,11 @@ def create_service(config=None):
             raise HTTPException(409, "Нельзя отключить собственный аккаунт")
         with app.state.db.connect() as conn:
             app.state.db.lock(conn)
+            app.state.db.lock(conn, 20261221)
+            conn.execute(
+                "DELETE FROM settings WHERE key IN (?,?)",
+                ("google:" + user_id, "google-oauth:" + user_id),
+            )
             conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
             conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             conn.execute("DELETE FROM devices WHERE user_id=?", (user_id,))

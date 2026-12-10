@@ -224,7 +224,11 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
 function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [view, setView] = useState<
     "conference" | "local" | "plan" | "settings" | "overview"
-  >("conference");
+  >(
+    new URLSearchParams(window.location.search).has("google")
+      ? "settings"
+      : "conference",
+  );
   const [entries, setEntries] = useState<LiveEntry[]>([]),
     [state, setState] = useState<State | null>(null);
   const [query, setQuery] = useState(""),

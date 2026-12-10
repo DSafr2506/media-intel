@@ -6,7 +6,7 @@ from urllib.robotparser import RobotFileParser
 from backend.app.collector import fetch_page, extract, SourceSpec, USER_AGENT
 from backend.app.catalog import Entry, current_time
 from .identity import identifier, stamp
-from .models import ModelGateway
+from .models import EXTRACTION_VERSION, ModelGateway
 
 
 class Links(HTMLParser):
@@ -102,9 +102,12 @@ class Collector:
                 cache_key = "document:" + hashlib.sha256(url.encode()).hexdigest()
                 cached = self.db.get_setting(cache_key)
                 signature = (
-                    "parser-2|"
+                    "parser-3|"
+                    + EXTRACTION_VERSION
+                    + "|"
                     + json.dumps(source.model_dump(), sort_keys=True)
                     + self.config.model_name
+                    + hashlib.sha256(self.config.model_url.encode()).hexdigest()
                     + str(self.config.model_enabled)
                 )
                 page_source = source.model_copy(update={"url": url})

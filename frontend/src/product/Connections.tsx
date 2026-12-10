@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { State } from "./Product";
+import { GoogleCalendar } from "./GoogleCalendar";
 import { request } from "./api";
 import { CITY_LABELS, TOPICS } from "../domain/local-events";
 
@@ -44,6 +45,7 @@ export function Connections({
       : [...values, value];
   return (
     <div className="product-settings">
+      <GoogleCalendar />
       {error && (
         <p className="notice error" role="alert">
           {error}

@@ -10,6 +10,10 @@ from .storage import Storage
 from .identity import Identity, now, stamp
 from .bot import TeamBot
 from .collection import Collector
+from .planning import Planning
+from .overview import Overview
+from .google_calendar import GoogleCalendar
+from .drafts import DigestWorker
 
 
 async def run_worker(config):
@@ -77,6 +81,13 @@ async def run_worker(config):
                 {**latest, **update, "lastAttempt": record["lastAttempt"]},
             )
 
+    planning = Planning(db, Identity(db, config))
+    google = GoogleCalendar(db, config, planning, Overview(db, planning))
+    google.stop = thread_stop
+    digests = DigestWorker(db, config, Overview(db, planning))
+    digests.stop = thread_stop
+    digest_task = None
+    google_task = None
     collection_task = None
     try:
         while not stop.is_set():
@@ -87,6 +98,14 @@ async def run_worker(config):
                 if collection_task is not None:
                     collection_task.result()
                 collection_task = asyncio.create_task(asyncio.to_thread(collect_due))
+            if google_task is None or google_task.done():
+                if google_task is not None:
+                    google_task.result()
+                google_task = asyncio.create_task(asyncio.to_thread(google.sync_due))
+            if digest_task is None or digest_task.done():
+                if digest_task is not None:
+                    digest_task.result()
+                digest_task = asyncio.create_task(asyncio.to_thread(digests.run))
             await bot.tick()
             db.setting("worker", {"lastSeen": stamp(), "bot": bot.status()})
             with db.connect() as conn:
@@ -109,6 +128,10 @@ async def run_worker(config):
         try:
             if collection_task:
                 await collection_task
+            if google_task:
+                await google_task
+            if digest_task:
+                await digest_task
         finally:
             await bot.close()
             leader.close()
