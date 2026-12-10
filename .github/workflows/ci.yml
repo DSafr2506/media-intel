@@ -178,6 +178,9 @@ jobs:
           path: apps/mac-calendar/dist/MediaIntelCalendar.zip
 
   container:
+    defaults:
+      run:
+        working-directory: .
     needs: [check, service, calendar]
     runs-on: ubuntu-latest
     timeout-minutes: 20
