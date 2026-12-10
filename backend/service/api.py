@@ -530,6 +530,41 @@ def create_service(config=None):
             body, media_type="text/calendar; charset=utf-8", headers={"ETag": etag}
         )
 
+    @app.post("/api/me/collection")
+    def collect_all(request: Request):
+        actor = user(request)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn, 20261211)
+            if app.state.db.get_setting("manual-collection-until", "") > stamp():
+                raise HTTPException(
+                    429,
+                    "Обновление уже запрошено. Повторный запуск доступен через 5 минут",
+                )
+            count = 0
+            for source in app.state.db.rows("sources"):
+                if source.get("enabled", True) and source.get("status") not in (
+                    "collecting",
+                    "queued",
+                ):
+                    app.state.db.put(
+                        "sources",
+                        source["id"],
+                        {**source, "status": "queued", "nextRun": stamp()},
+                    )
+                    count += 1
+            if count:
+                app.state.db.setting(
+                    "manual-collection-until",
+                    (now() + timedelta(minutes=5)).isoformat(),
+                )
+                app.state.identity.audit(actor["id"], "collection.manual", str(count))
+        return {
+            "queued": count,
+            "message": "Сбор поставлен в очередь"
+            if count
+            else "Нет свободных включённых источников: сбор уже идёт или источники не подключены",
+        }
+
     @app.get("/api/sources")
     def sources(request: Request):
         editor(request)

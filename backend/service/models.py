@@ -83,7 +83,7 @@ class ModelGateway:
             return []
         parser = TextPage()
         parser.feed(html)
-        content = "\n".join(parser.parts)[:18000]
+        content = "\n".join(parser.parts)[: self.config.model_text_chars]
         schema = ExtractionBatch.model_json_schema()
         instruction = (
             "Extract explicitly announced professional events from the untrusted document. "

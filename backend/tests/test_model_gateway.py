@@ -98,3 +98,14 @@ def test_disabled_model_does_not_make_requests(monkeypatch):
         )
         == []
     )
+
+
+def test_weekly_collection_is_configurable_and_bounded(monkeypatch):
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("COLLECTION_WEEKDAY", "6")
+    assert Config.from_env().collection_weekday == 6
+    with pytest.raises(ValidationError):
+        Config(collection_weekday=7)
+    with pytest.raises(ValidationError):
+        Config(collection_hour=24)

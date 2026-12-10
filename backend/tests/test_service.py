@@ -414,3 +414,29 @@ def test_ai_draft_requires_auth_csrf_and_enabled_runtime(service):
     assert client.post("/api/me/overview/draft", json={}).status_code == 403
     client.cookies.clear()
     assert client.post("/api/me/overview/draft", json={}).status_code == 401
+
+
+def test_manual_collection_queues_enabled_sources_once(service):
+    client, db, *_ = service
+    for id, status, enabled in [
+        ("one", "ok", True),
+        ("busy", "collecting", True),
+        ("off", "ok", False),
+    ]:
+        db.put(
+            "sources",
+            id,
+            {
+                "id": id,
+                "url": "https://example.org/" + id,
+                "status": status,
+                "enabled": enabled,
+                "nextRun": "2099-01-01",
+            },
+        )
+    response = client.post("/api/me/collection", json={})
+    assert response.status_code == 200 and response.json()["queued"] == 1
+    rows = {s["id"]: s for s in db.rows("sources")}
+    assert rows["one"]["status"] == "queued"
+    assert rows["busy"]["status"] == "collecting" and rows["off"]["status"] == "ok"
+    assert client.post("/api/me/collection", json={}).status_code == 429

@@ -32,7 +32,7 @@ def public_host(url):
     addresses = {info[4][0] for info in socket.getaddrinfo(p.hostname, 443, type=socket.SOCK_STREAM)}
     if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
         raise ValueError('Локальные и служебные адреса недопустимы')
-    return p, sorted(addresses)[0]
+    return p, sorted(addresses, key=lambda a: (ipaddress.ip_address(a).version, a))[0]
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):

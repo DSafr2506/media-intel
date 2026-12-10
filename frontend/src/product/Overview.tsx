@@ -32,6 +32,7 @@ const toggle = (values: string[], id: string) =>
 const date = (value: string) => value.split("-").reverse().join(".");
 
 export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
+  const [collectionMessage, setCollectionMessage] = useState("");
   const [data, setData] = useState<Digest | null>(null);
   const [draft, setDraft] = useState<Preferences | null>(null);
   const initialized = useRef(false);
@@ -81,6 +82,29 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.preferences);
   return (
     <div className="product-settings">
+      <section className="product-panel">
+        <h2>Обновление мероприятий</h2>
+        <p>
+          Автоматический сбор — раз в неделю по выходным. Вне расписания можно
+          запустить его вручную.
+        </p>
+        <button
+          className="btn primary"
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              const result = await request<{ message: string }>(
+                "me/collection",
+                {},
+              );
+              setCollectionMessage(result.message);
+            })
+          }
+        >
+          Обновить мероприятия
+        </button>
+        {collectionMessage && <p role="status">{collectionMessage}</p>}
+      </section>
       {error && (
         <p className="notice error" role="alert">
           {error}

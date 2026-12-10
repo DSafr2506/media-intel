@@ -109,6 +109,7 @@ class Collector:
                     + self.config.model_name
                     + hashlib.sha256(self.config.model_url.encode()).hexdigest()
                     + str(self.config.model_enabled)
+                    + str(self.config.model_text_chars)
                 )
                 page_source = source.model_copy(update={"url": url})
                 candidates = extract(html, page_source, now)

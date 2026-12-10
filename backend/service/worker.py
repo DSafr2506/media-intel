@@ -14,6 +14,7 @@ from .planning import Planning
 from .overview import Overview
 from .google_calendar import GoogleCalendar
 from .drafts import DigestWorker
+from .schedule import next_collection
 
 
 async def run_worker(config):
@@ -60,7 +61,9 @@ async def run_worker(config):
                     "status": "ok" if details["count"] else "no_events",
                     "error": "",
                     "failures": 0,
-                    "nextRun": (now() + timedelta(hours=3)).isoformat(),
+                    "nextRun": next_collection(
+                        now(), config.collection_weekday, config.collection_hour
+                    ).isoformat(),
                 }
             except Exception:
                 attempts = min(record.get("failures", 0) + 1, 6)
@@ -68,8 +71,8 @@ async def run_worker(config):
                     "status": "error",
                     "error": "Источник недоступен или формат не поддержан. Сохранены последние сведения.",
                     "failures": attempts,
-                    "nextRun": (
-                        now() + timedelta(minutes=min(15 * 2**attempts, 360))
+                    "nextRun": next_collection(
+                        now(), config.collection_weekday, config.collection_hour
                     ).isoformat(),
                 }
             latest = next(
