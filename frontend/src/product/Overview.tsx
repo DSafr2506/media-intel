@@ -12,6 +12,7 @@ type AutoDraft = {
   reviewRequired?: boolean;
 };
 type Digest = {
+  year: number;
   aiAvailable?: boolean;
   aiDraft?: AutoDraft;
   aiWeek?: AutoDraft;
@@ -82,6 +83,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.preferences);
   return (
     <div className="product-settings">
+      <p className="notice">Только мероприятия {data.year} года, которые ещё не завершились. Подборки ограничены концом года.</p>
       <section className="product-panel">
         <h2>Обновление мероприятий</h2>
         <p>

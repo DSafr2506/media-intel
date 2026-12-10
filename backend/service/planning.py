@@ -3,7 +3,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from fastapi import HTTPException
 from backend.app.catalog import Entry, public_entry, verification
-from .identity import stamp
+from .identity import stamp, now
+from .catalog_window import catalog_event
 
 
 class PlanInput(BaseModel):
@@ -18,10 +19,14 @@ class Planning:
         self.db, self.identity = storage, identity
 
     def entries(self):
+        at = now()
         return [
             Entry.model_validate(row)
             for row in self.db.rows("entries")
             if not row.get("isDemo")
+            and catalog_event(
+                Entry.model_validate(row), at, self.identity.config.catalog_year
+            )
         ]
 
     def put(self, user_id, event_id, value):

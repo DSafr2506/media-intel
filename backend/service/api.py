@@ -327,12 +327,21 @@ def create_service(config=None):
         response.delete_cookie("media_session", path="/")
         return {"ok": True}
 
+    def ai_brief(entry):
+        summary = app.state.db.get_setting("ai-summary:" + entry.id, {})
+        if summary.get("descriptionHash") == digest(entry.description):
+            return {
+                "aiDescription": summary.get("text", ""),
+                "aiDescriptionModel": summary.get("model", ""),
+            }
+        return {}
+
     @app.get("/api/events")
     def events(request: Request):
         user(request)
         return {
             "entries": [
-                {**public_entry(e), "revision": revision(e.model_dump())}
+                {**public_entry(e), **ai_brief(e), "revision": revision(e.model_dump())}
                 for e in app.state.planning.entries()
             ],
             "asOf": stamp(),

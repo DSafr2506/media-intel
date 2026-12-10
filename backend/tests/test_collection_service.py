@@ -12,20 +12,23 @@ from backend.app.telegram import NotificationQueue
 
 
 @pytest.fixture
-def catalog(tmp_path):
+def catalog(tmp_path, monkeypatch):
+    fixed = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr("backend.service.collection.current_time", lambda: fixed)
+    monkeypatch.setattr("backend.app.catalog.current_time", lambda: fixed)
     storage = Storage("sqlite:///" + str(tmp_path / "catalog.db"))
     migrate(storage)
     yield storage
     storage.close()
 
 
-def html(start="2027-01-15T10:00:00+03:00"):
+def html(start="2026-12-20T10:00:00+03:00"):
     event = {
         "@type": "Event",
         "@id": "official-event",
         "name": "AI Meetup",
         "startDate": start,
-        "endDate": "2027-01-15T13:00:00+03:00",
+        "endDate": "2026-12-20T13:00:00+03:00",
         "eventStatus": "https://schema.org/EventScheduled",
         "url": "https://example.org/event",
         "location": {
@@ -47,7 +50,9 @@ def test_automatic_discovery_and_verified_publication(catalog, monkeypatch):
         ), url
 
     monkeypatch.setattr("backend.service.collection.fetch_page", fetch)
-    collector = Collector(catalog, Config(), NotificationQueue(catalog))
+    collector = Collector(
+        catalog, Config(catalog_year=2026), NotificationQueue(catalog)
+    )
     result = collector.run({"url": "https://example.org/events", "official": True})
     assert result["count"] == 1
     entry = Entry.model_validate(catalog.rows("entries")[0])
@@ -64,7 +69,7 @@ def test_automatic_discovery_and_verified_publication(catalog, monkeypatch):
 
 
 def test_event_change_and_notification_commit_together(catalog, monkeypatch):
-    active = {"time": "2027-01-15T10:00:00+03:00"}
+    active = {"time": "2026-12-20T10:00:00+03:00"}
     monkeypatch.setattr(
         "backend.service.collection.fetch_page",
         lambda url: (
@@ -86,11 +91,11 @@ def test_event_change_and_notification_commit_together(catalog, monkeypatch):
             "topics": [],
         },
     )
-    collector = Collector(catalog, Config(), queue)
+    collector = Collector(catalog, Config(catalog_year=2026), queue)
     source = {"url": "https://example.org/event", "official": True, "discover": False}
     collector.run(source)
     before = catalog.rows("entries")[0]
-    active["time"] = "2027-01-15T11:00:00+03:00"
+    active["time"] = "2026-12-20T11:00:00+03:00"
 
     def fail(*args):
         raise RuntimeError("outbox unavailable")
@@ -128,8 +133,8 @@ def test_model_candidates_never_self_verify_and_quotes_must_exist(monkeypatch):
                                     "events": [
                                         {
                                             "title": "AI Meetup",
-                                            "start": "2027-01-15T10:00:00+03:00",
-                                            "end": "2027-01-15T12:00:00+03:00",
+                                            "start": "2026-12-20T10:00:00+03:00",
+                                            "end": "2026-12-20T12:00:00+03:00",
                                             "city": "moscow",
                                             "address": "Улица 1",
                                             "dateQuote": "15 января",
@@ -182,3 +187,22 @@ def test_legacy_import_preserves_offsets_and_sent_queue(catalog, tmp_path):
         )
     with pytest.raises(ValueError):
         import_legacy(catalog, source)
+
+
+def test_structured_editions_keep_descriptions_and_distinct_year_ids():
+    from backend.app.collector import extract
+
+    def parsed(year):
+        page = html(f"{year}-12-20T10:00:00+03:00")
+        payload = json.loads(page.split(">", 1)[1].rsplit("<", 1)[0])
+        payload["endDate"] = f"{year}-12-20T13:00:00+03:00"
+        payload["description"] = "Практические доклады о машинном обучении."
+        return extract(
+            '<script type="application/ld+json">' + json.dumps(payload) + "</script>",
+            SourceSpec(url="https://example.org/event", official=True),
+            datetime.now(timezone.utc),
+        )[0]
+
+    first, second = parsed(2027), parsed(2028)
+    assert first.id != second.id
+    assert first.description == "Практические доклады о машинном обучении."

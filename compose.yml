@@ -11,6 +11,7 @@ x-service: &service
     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     GOOGLE_TOKEN_KEY: ${GOOGLE_TOKEN_KEY:-}
+    CATALOG_YEAR: ${CATALOG_YEAR:-2027}
     COLLECTION_WEEKDAY: ${COLLECTION_WEEKDAY:-5}
     COLLECTION_HOUR: ${COLLECTION_HOUR:-9}
     MODEL_URL: http://model:8080/v1
@@ -86,7 +87,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./models:/models:ro
-    command: [-m, /models/extraction.gguf, --alias, qwen3-4b, --host, 0.0.0.0, --port, '8080', -c, '8192', --parallel, '1']
+    command: [-m, /models/extraction.gguf, --alias, qwen3-4b, --host, 0.0.0.0, --port, '8080', -c, '${MODEL_CONTEXT:-4096}', -b, '${MODEL_BATCH:-128}', -ub, '${MODEL_UBATCH:-64}', --parallel, '1']
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
 volumes:

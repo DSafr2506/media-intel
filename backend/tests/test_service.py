@@ -34,7 +34,10 @@ def service(request, tmp_path):
     migrate(db)
     migrate(db)
     config = Config(
-        environment="test", database_url=url, public_url="http://testserver"
+        environment="test",
+        database_url=url,
+        public_url="http://testserver",
+        catalog_year=datetime.now(timezone.utc).year,
     )
     identity = Identity(db, config)
     admin_id = identity.create_admin("admin@example.org", PASSWORD, "Admin")

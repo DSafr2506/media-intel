@@ -7,7 +7,7 @@ import httpx
 from pydantic import BaseModel, Field, ConfigDict
 from backend.app.catalog import Entry
 
-EXTRACTION_VERSION = "evidence-2"
+EXTRACTION_VERSION = "evidence-3"
 
 MODEL_CANDIDATES = {
     "extraction": [
@@ -51,6 +51,7 @@ class Extracted(BaseModel):
     end: str | None
     city: Literal["moscow", "spb", "online", "other", "unknown"]
     address: str = Field(max_length=1000)
+    descriptionQuote: str = Field(default="", max_length=1500)
     dateQuote: str = Field(max_length=1000)
     locationQuote: str = Field(max_length=1000)
     statusQuote: str = Field(max_length=1000)
@@ -131,7 +132,12 @@ class ModelGateway:
             )
         result = []
         for value in batch.events:
-            quotes = (value.dateQuote, value.locationQuote, value.statusQuote)
+            quotes = (
+                value.dateQuote,
+                value.locationQuote,
+                value.statusQuote,
+                value.descriptionQuote,
+            )
             if any(quote and quote not in content for quote in quotes):
                 continue
             normalize = lambda text: " ".join(text.casefold().split())
@@ -162,6 +168,7 @@ class ModelGateway:
                         title=value.title,
                         city=value.city,
                         address=value.address,
+                        description=value.descriptionQuote,
                         start=value.start,
                         end=value.end,
                         sourceUrl=source.url,

@@ -26,6 +26,7 @@ class Config(BaseModel):
     google_token_key: SecretStr = Field(
         default_factory=lambda: SecretStr(""), repr=False
     )
+    catalog_year: int = Field(default=2027, ge=2020, le=2100)
     collection_weekday: int = Field(default=5, ge=0, le=6)
     collection_hour: int = Field(default=9, ge=0, le=23)
     session_hours: int = Field(default=24, ge=1, le=168)
@@ -91,6 +92,7 @@ class Config(BaseModel):
             google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
             google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", ""),
             google_token_key=os.getenv("GOOGLE_TOKEN_KEY", ""),
+            catalog_year=os.getenv("CATALOG_YEAR", "2027"),
             collection_weekday=os.getenv("COLLECTION_WEEKDAY", "5"),
             collection_hour=os.getenv("COLLECTION_HOUR", "9"),
             session_hours=os.getenv("SESSION_HOURS", "24"),

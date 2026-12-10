@@ -41,7 +41,7 @@ export interface State {
     results: { id: string; status: string; overlap: boolean }[];
   } | null;
 }
-export type LiveEntry = LocalEntry & { revision: string };
+export type LiveEntry = LocalEntry & { revision: string; aiDescription?: string; aiDescriptionModel?: string };
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Не удалось выполнить действие";
 
@@ -722,7 +722,8 @@ function EventDialog({
         {entry.checkedAt &&
           ` · ${new Date(entry.checkedAt).toLocaleString("ru-RU")}`}
       </p>
-      {entry.description && <p>{entry.description}</p>}
+      {entry.aiDescription && <><p className="small muted">Кратко от ИИ · {entry.aiDescriptionModel}</p><p>{entry.aiDescription}</p></>}
+      {entry.description && <details><summary>Описание из первоисточника</summary><p>{entry.description}</p></details>}
       <div className="row">
         {safe(entry.sourceUrl) && (
           <a
