@@ -6,7 +6,9 @@ from urllib.robotparser import RobotFileParser
 from backend.app.collector import fetch_page, extract, SourceSpec, USER_AGENT
 from backend.app.catalog import Entry, current_time
 from .identity import identifier, stamp
-from .models import ModelGateway
+from .models import EXTRACTION_VERSION, ModelGateway
+from .catalog_window import catalog_event
+from .organizers import extract_organizer
 
 
 class Links(HTMLParser):
@@ -102,13 +104,20 @@ class Collector:
                 cache_key = "document:" + hashlib.sha256(url.encode()).hexdigest()
                 cached = self.db.get_setting(cache_key)
                 signature = (
-                    "parser-2|"
+                    "parser-4|"
+                    + EXTRACTION_VERSION
+                    + "|"
                     + json.dumps(source.model_dump(), sort_keys=True)
                     + self.config.model_name
+                    + hashlib.sha256(self.config.model_url.encode()).hexdigest()
                     + str(self.config.model_enabled)
+                    + str(self.config.model_text_chars)
+                    + str(self.config.catalog_year)
                 )
                 page_source = source.model_copy(update={"url": url})
-                candidates = extract(html, page_source, now)
+                candidates = extract_organizer(html, page_source, now) or extract(
+                    html, page_source, now
+                )
                 if (
                     not candidates
                     and cached
@@ -123,6 +132,11 @@ class Collector:
                     ]
                 elif not candidates:
                     candidates = self.models.extract(html, page_source, now)
+                candidates = [
+                    e
+                    for e in candidates
+                    if catalog_event(e, now, self.config.catalog_year)
+                ]
                 page_found = []
                 with self.db.connect() as conn:
                     self.db.lock(conn, 20261211)

@@ -14,7 +14,7 @@ from typing import Literal
 from .catalog import Entry, MSK, parse_time
 
 USER_AGENT = 'MediaIntel/0.1 (internal event organizer)'
-MAX_BYTES = 2_000_000
+MAX_BYTES = 5_000_000
 
 
 class SourceSpec(BaseModel):
@@ -32,7 +32,7 @@ def public_host(url):
     addresses = {info[4][0] for info in socket.getaddrinfo(p.hostname, 443, type=socket.SOCK_STREAM)}
     if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
         raise ValueError('Локальные и служебные адреса недопустимы')
-    return p, sorted(addresses)[0]
+    return p, sorted(addresses, key=lambda a: (ipaddress.ip_address(a).version, a))[0]
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
@@ -63,7 +63,7 @@ def fetch_page(url, redirects=0):
             raise ValueError(f'Источник вернул HTTP {response.status}')
         payload = response.read(MAX_BYTES + 1)
         if len(payload) > MAX_BYTES:
-            raise ValueError('Страница больше 2 МБ')
+            raise ValueError('Страница больше 5 МБ')
         return payload.decode('utf-8', errors='replace'), url
     finally:
         conn.close()
@@ -164,7 +164,7 @@ def extract(html, source, checked_at):
             cancelled = status_raw.endswith('/EventCancelled')
             explicit_active = status_raw.endswith(('/EventScheduled', '/InStock', '/LimitedAvailability'))
             evidence = {'date': str(raw_start or ''), 'location': json.dumps(location, ensure_ascii=False), 'status': status_raw}
-            identity = str(obj.get('@id') or event_url)
+            identity = str(obj.get('@id') or event_url) + '|' + (start[:4] if start else 'undated')
             if sum(1 for x in objects if (x.get('url') or source.url) == event_url) > 1 and not obj.get('@id'):
                 identity += '|' + title
             key = hashlib.sha256((source.url + '|' + identity).encode()).hexdigest()[:24]
@@ -176,6 +176,7 @@ def extract(html, source, checked_at):
                     city=city, cityLabel=city_raw, address=full_address, venue=str(location.get('name', '')),
                     topics=source.topics, start=start, end=end, allDay=all_day, sourceUrl=event_url,
                     registrationUrl=reg, sourceOfficial=source.official, checkedAt=checked_at.isoformat(), evidence=evidence,
+                    description=str(obj.get('description') or '')[:4000],
                     status='cancelled' if cancelled else 'active' if explicit_active else 'pending', price=price))
             except ValueError:
                 continue

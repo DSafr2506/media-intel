@@ -77,6 +77,11 @@ export function cityLabel(e: LocalEntry): string {
 
 export function entryWhen(e: LocalEntry): string {
   if (!e.start) return 'Дата уточняется';
-  if (e.allDay) return new Date(e.start).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long' }) + ' · весь день, время не указано';
+  if (e.allDay) {
+    const format = (value: number) => new Date(value).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long' });
+    const first = format(Date.parse(e.start));
+    const last = e.end ? format(Date.parse(e.end) - 1) : first;
+    return first + (first === last ? '' : ' — ' + last) + ' · время не указано';
+  }
   return eventTime(e.start) + (e.end ? `–${eventTime(e.end, false)}` : '') + ' МСК';
 }

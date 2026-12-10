@@ -7,6 +7,8 @@ interface Source {
   id: string;
   url: string;
   status: string;
+  lastSuccess?: string;
+  nextRun?: string;
   count?: number;
   error?: string;
   enabled: boolean;
@@ -95,6 +97,22 @@ export function Administration({
             </a>
             <p>
               {statuses[source.status] ?? source.status}
+              {source.lastSuccess && (
+                <>
+                  {" "}
+                  · Последний сбор:{" "}
+                  {new Date(source.lastSuccess).toLocaleString("ru-RU")}
+                </>
+              )}
+              {source.enabled &&
+                source.status !== "collecting" &&
+                source.nextRun && (
+                  <>
+                    {" "}
+                    · Следующий запуск:{" "}
+                    {new Date(source.nextRun).toLocaleString("ru-RU")}
+                  </>
+                )}
               {source.count !== undefined
                 ? ` · ${source.count} мероприятий`
                 : ""}

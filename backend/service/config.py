@@ -17,11 +17,35 @@ class Config(BaseModel):
     model_name: str = "qwen3-4b"
     model_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
     model_enabled: bool = False
+    model_text_chars: int = Field(default=4000, ge=1000, le=18000)
     model_timeout_seconds: int = Field(default=180, ge=15, le=600)
+    google_client_id: str = ""
+    google_client_secret: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False
+    )
+    google_token_key: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False
+    )
+    catalog_year: int = Field(default=2027, ge=2020, le=2100)
+    collection_weekday: int = Field(default=5, ge=0, le=6)
+    collection_hour: int = Field(default=9, ge=0, le=23)
     session_hours: int = Field(default=24, ge=1, le=168)
 
     @model_validator(mode="after")
     def validate_deployment(self):
+        google = [
+            bool(self.google_client_id),
+            bool(self.google_client_secret.get_secret_value()),
+            bool(self.google_token_key.get_secret_value()),
+        ]
+        if any(google) and not all(google):
+            raise ValueError(
+                "Google requires client ID, client secret and token encryption key"
+            )
+        if all(google):
+            from cryptography.fernet import Fernet
+
+            Fernet(self.google_token_key.get_secret_value().encode())
         url = urlsplit(self.public_url)
         if (
             not url.hostname
@@ -62,7 +86,14 @@ class Config(BaseModel):
             model_url=os.getenv("MODEL_URL", "http://127.0.0.1:8080/v1"),
             model_api_key=os.getenv("MODEL_API_KEY", ""),
             model_name=os.getenv("MODEL_NAME", "qwen3-4b"),
+            model_text_chars=os.getenv("MODEL_TEXT_CHARS", "4000"),
             model_timeout_seconds=os.getenv("MODEL_TIMEOUT_SECONDS", "180"),
             model_enabled=os.getenv("MODEL_ENABLED", "false"),
+            google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
+            google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", ""),
+            google_token_key=os.getenv("GOOGLE_TOKEN_KEY", ""),
+            catalog_year=os.getenv("CATALOG_YEAR", "2027"),
+            collection_weekday=os.getenv("COLLECTION_WEEKDAY", "5"),
+            collection_hour=os.getenv("COLLECTION_HOUR", "9"),
             session_hours=os.getenv("SESSION_HOURS", "24"),
         )

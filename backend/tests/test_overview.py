@@ -41,7 +41,7 @@ def test_rolling_months_and_calendar_edges():
     assert add_months(date(2027, 1, 31), 3) == date(2027, 4, 30)
     assert add_months(date(2023, 11, 30), 3) == date(2024, 2, 29)
     data = build_overview([], OverviewPreferences(), AT)
-    assert data["conferenceEnd"] == "2027-03-08"
+    assert data["conferenceEnd"] == "2026-12-31"
     assert data["eventEnd"] == "2026-12-22"
 
 
@@ -49,7 +49,7 @@ def test_periods_filters_ongoing_and_verification():
     items = [
         entry(),
         entry("boundary", 14),
-        entry("conference", 60).model_copy(
+        entry("conference", 10).model_copy(
             update={"service": "conference", "city": "spb"}
         ),
         entry("excluded-city").model_copy(update={"city": "spb"}),
@@ -68,7 +68,7 @@ def test_periods_filters_ongoing_and_verification():
     data = build_overview(items, OverviewPreferences(cities=["moscow"]), AT)
     assert [e["id"] for e in data["events"]] == ["ongoing", "event"]
     assert [e["id"] for e in data["conferences"]] == ["conference"]
-    assert data["heldCount"] == 2 and data["undatedCount"] == 1
+    assert data["heldCount"] == 2 and data["undatedCount"] == 0
     assert (
         build_overview(items, OverviewPreferences(topics=["ai"]), AT)["eventCount"] == 0
     )

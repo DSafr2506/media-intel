@@ -41,7 +41,7 @@ export interface State {
     results: { id: string; status: string; overlap: boolean }[];
   } | null;
 }
-export type LiveEntry = LocalEntry & { revision: string };
+export type LiveEntry = LocalEntry & { revision: string; aiDescription?: string; aiDescriptionModel?: string };
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Не удалось выполнить действие";
 
@@ -224,7 +224,11 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
 function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [view, setView] = useState<
     "conference" | "local" | "plan" | "settings" | "overview"
-  >("conference");
+  >(
+    new URLSearchParams(window.location.search).has("google")
+      ? "settings"
+      : "conference",
+  );
   const [entries, setEntries] = useState<LiveEntry[]>([]),
     [state, setState] = useState<State | null>(null);
   const [query, setQuery] = useState(""),
@@ -718,7 +722,8 @@ function EventDialog({
         {entry.checkedAt &&
           ` · ${new Date(entry.checkedAt).toLocaleString("ru-RU")}`}
       </p>
-      {entry.description && <p>{entry.description}</p>}
+      {entry.aiDescription && <><p className="small muted">Кратко от ИИ · {entry.aiDescriptionModel}</p><p>{entry.aiDescription}</p></>}
+      {entry.description && <details><summary>Описание из первоисточника</summary><p>{entry.description}</p></details>}
       <div className="row">
         {safe(entry.sourceUrl) && (
           <a

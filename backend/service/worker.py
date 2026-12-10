@@ -10,6 +10,11 @@ from .storage import Storage
 from .identity import Identity, now, stamp
 from .bot import TeamBot
 from .collection import Collector
+from .planning import Planning
+from .overview import Overview
+from .google_calendar import GoogleCalendar
+from .drafts import DigestWorker
+from .schedule import next_collection, recover_collections
 
 
 async def run_worker(config):
@@ -23,6 +28,7 @@ async def run_worker(config):
         leader.close()
         db.close()
         raise RuntimeError("Another Media Intel worker is already running")
+    recover_collections(db, now(), config.collection_weekday, config.collection_hour)
     stop, thread_stop = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
     for value in (signal.SIGTERM, signal.SIGINT):
@@ -45,7 +51,9 @@ async def run_worker(config):
             record.update(
                 lastAttempt=stamp(),
                 status="collecting",
-                nextRun=(now() + timedelta(minutes=30)).isoformat(),
+                nextRun=next_collection(
+                    now(), config.collection_weekday, config.collection_hour
+                ).isoformat(),
             )
             db.put("sources", record["id"], record)
             try:
@@ -56,7 +64,9 @@ async def run_worker(config):
                     "status": "ok" if details["count"] else "no_events",
                     "error": "",
                     "failures": 0,
-                    "nextRun": (now() + timedelta(hours=3)).isoformat(),
+                    "nextRun": next_collection(
+                        now(), config.collection_weekday, config.collection_hour
+                    ).isoformat(),
                 }
             except Exception:
                 attempts = min(record.get("failures", 0) + 1, 6)
@@ -64,8 +74,8 @@ async def run_worker(config):
                     "status": "error",
                     "error": "Источник недоступен или формат не поддержан. Сохранены последние сведения.",
                     "failures": attempts,
-                    "nextRun": (
-                        now() + timedelta(minutes=min(15 * 2**attempts, 360))
+                    "nextRun": next_collection(
+                        now(), config.collection_weekday, config.collection_hour
                     ).isoformat(),
                 }
             latest = next(
@@ -77,6 +87,13 @@ async def run_worker(config):
                 {**latest, **update, "lastAttempt": record["lastAttempt"]},
             )
 
+    planning = Planning(db, Identity(db, config))
+    google = GoogleCalendar(db, config, planning, Overview(db, planning))
+    google.stop = thread_stop
+    digests = DigestWorker(db, config, Overview(db, planning))
+    digests.stop = thread_stop
+    digest_task = None
+    google_task = None
     collection_task = None
     try:
         while not stop.is_set():
@@ -87,6 +104,14 @@ async def run_worker(config):
                 if collection_task is not None:
                     collection_task.result()
                 collection_task = asyncio.create_task(asyncio.to_thread(collect_due))
+            if google_task is None or google_task.done():
+                if google_task is not None:
+                    google_task.result()
+                google_task = asyncio.create_task(asyncio.to_thread(google.sync_due))
+            if digest_task is None or digest_task.done():
+                if digest_task is not None:
+                    digest_task.result()
+                digest_task = asyncio.create_task(asyncio.to_thread(digests.run))
             await bot.tick()
             db.setting("worker", {"lastSeen": stamp(), "bot": bot.status()})
             with db.connect() as conn:
@@ -109,6 +134,10 @@ async def run_worker(config):
         try:
             if collection_task:
                 await collection_task
+            if google_task:
+                await google_task
+            if digest_task:
+                await digest_task
         finally:
             await bot.close()
             leader.close()

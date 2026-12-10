@@ -177,9 +177,69 @@ jobs:
           name: mac-calendar-unsigned-for-distribution
           path: apps/mac-calendar/dist/MediaIntelCalendar.zip
 
+  container:
+    defaults:
+      run:
+        working-directory: .
+    needs: [check, service, calendar]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-calendar-unsigned-for-distribution
+          path: apps/mac-calendar/dist
+      - name: Build application image
+        run: docker build -t media-intel:ci .
+      - name: Validate compose and boot production services
+        env:
+          DOMAIN: ci.invalid
+          POSTGRES_PASSWORD: ci-only-database-password
+          APP_IMAGE: media-intel:ci
+          TELEGRAM_BOT_TOKEN: ''
+          MODEL_ENABLED: 'false'
+        run: |
+          docker compose config --quiet
+          docker compose up -d --no-build api worker
+          for attempt in $(seq 1 60); do
+            if docker compose exec -T api python -c "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8000/api/health/ready',headers={'Host':'ci.invalid'}); urllib.request.urlopen(r,timeout=3)"; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs --tail=80 api worker migrate
+          exit 1
+      - name: Stop test services
+        if: always()
+        env:
+          DOMAIN: ci.invalid
+          POSTGRES_PASSWORD: ci-only-database-password
+          APP_IMAGE: media-intel:ci
+        run: docker compose down --volumes
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          docker tag media-intel:ci "$IMAGE:$GITHUB_SHA"
+          docker tag media-intel:ci "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
+
   deploy:
     name: Выкладка на GitHub Pages
-    needs: [check, service, calendar]
+    needs: [check, service, calendar, container]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
