@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 import httpx
 import pytest
 from fastapi import HTTPException
@@ -18,6 +19,10 @@ def test_ai_briefs_preserve_dates_links_and_use_only_public_data(monkeypatch):
     def respond(self, url, **kwargs):
         facts = json.loads(kwargs["json"]["messages"][1]["content"])
         assert set(facts[0]) == {"id", "title", "topics", "description"}
+        assert facts[0]["id"] == "1"
+        assert kwargs["json"]["response_format"]["json_schema"]["schema"]["$defs"][
+            "Brief"
+        ]["properties"]["id"]["enum"] == ["1"]
         return httpx.Response(
             200,
             request=httpx.Request("POST", url),
@@ -29,7 +34,7 @@ def test_ai_briefs_preserve_dates_links_and_use_only_public_data(monkeypatch):
                                 {
                                     "events": [
                                         {
-                                            "id": "event",
+                                            "id": "1",
                                             "summary": "Обсудят машинное обучение.",
                                         }
                                     ]
@@ -94,7 +99,11 @@ def test_background_digests_are_cached_and_rebuilt_on_changes(tmp_path, monkeypa
     )
     at = current_time()
     e = entry().model_dump()
-    e.update(start=at.isoformat(), end=at.isoformat())
+    e.update(
+        start=at.isoformat(),
+        end=(at + timedelta(hours=2)).isoformat(),
+        description="Исходная программа",
+    )
     selection = {
         "conferences": [],
         "events": [e],
@@ -112,6 +121,7 @@ def test_background_digests_are_cached_and_rebuilt_on_changes(tmp_path, monkeypa
         calls.append(overview)
         return {
             "parts": ["ИИ-обзор"],
+            "briefs": {e["id"]: "Краткая справка"},
             "model": "test",
             "asOf": at.isoformat(),
             "reviewRequired": True,
@@ -120,11 +130,36 @@ def test_background_digests_are_cached_and_rebuilt_on_changes(tmp_path, monkeypa
     monkeypatch.setattr("backend.service.drafts.generate_draft", generate)
     worker = DigestWorker(db, config, Overview())
     worker.run()
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert db.get_setting("ai-digest:" + uid + ":week")["status"] == "ready"
     worker.run()
-    assert len(calls) == 2
+    assert len(calls) == 1
     e["description"] = "Обновлённая программа"
     worker.run()
-    assert len(calls) == 4
+    assert len(calls) == 2
     db.close()
+
+
+def test_combined_draft_has_one_greeting_and_continuous_numbering():
+    from backend.service.drafts import compose_draft
+
+    events = [
+        entry(str(i))
+        .model_copy(update={"description": "Доклады о машинном обучении."})
+        .model_dump()
+        for i in range(4)
+    ]
+    overview = {
+        "conferences": events,
+        "events": [],
+        "eventStart": "2027-01-01",
+        "asOf": AT.isoformat(),
+        "year": 2027,
+    }
+    result = compose_draft(
+        Config(), overview, {e["id"]: "Краткая справка." for e in events}
+    )
+    text = "\n".join(result["parts"])
+    assert text.count("Коллеги, добрый день!") == 1
+    assert "Мероприятий в подборке: 4" in text
+    assert "3. Проверенный ивент" in text and "4. Проверенный ивент" in text

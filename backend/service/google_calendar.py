@@ -177,14 +177,36 @@ class GoogleCalendar:
                     "mode": value["mode"],
                     "target": value.get("target", "app"),
                     "events": {},
+                    **self.restore_ledger(actor["id"], value.get("target", "app")),
                 },
             )
         return True
+
+    def restore_ledger(self, user_id, target):
+        encrypted = self.db.get_setting("google-ledger:" + user_id + ":" + target)
+        if not encrypted:
+            return {}
+        ledger = json.loads(self.cipher().decrypt(encrypted.encode()))
+        if target == "primary":
+            return {"events": ledger.get("events", {}), "calendar": "primary"}
+        return {
+            "events": ledger.get("events", {}),
+            "restoreCalendar": ledger.get("calendar"),
+        }
 
     def disconnect(self, user_id):
         with self.db.connect() as conn:
             self.db.lock(conn, 20261221)
             value = self.read(user_id) if self.enabled else None
+            if value and value.get("calendar"):
+                ledger = {
+                    "calendar": value["calendar"],
+                    "events": value.get("events", {}),
+                }
+                self.db.setting(
+                    "google-ledger:" + user_id + ":" + value.get("target", "app"),
+                    self.cipher().encrypt(json.dumps(ledger).encode()).decode(),
+                )
             conn.execute(
                 "DELETE FROM settings WHERE key IN (?,?)",
                 ("google:" + user_id, "google-oauth:" + user_id),
@@ -275,6 +297,19 @@ class GoogleCalendar:
                 if primary:
                     value["calendar"] = "primary"
                     value["mode"] = "plan"
+                if not primary and value.get("restoreCalendar"):
+                    response = client.get(
+                        API + "/calendars/" + quote(value["restoreCalendar"], safe=""),
+                        headers=headers,
+                    )
+                    if response.status_code == 200:
+                        value["calendar"] = value["restoreCalendar"]
+                    elif response.status_code in (403, 404, 410):
+                        value["events"] = {}
+                    else:
+                        response.raise_for_status()
+                    value.pop("restoreCalendar", None)
+                    self.save(user_id, value)
                 if not value.get("calendar"):
                     if value.get("creating"):
                         value["needsReconnect"] = True

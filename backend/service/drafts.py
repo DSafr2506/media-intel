@@ -33,15 +33,20 @@ def generate_draft(config, overview):
         raise HTTPException(
             422, "Для ИИ-подборки выберите не более 30 мероприятий с помощью фильтров"
         )
+    aliases = {str(i + 1): e["id"] for i, e in enumerate(entries)}
     facts = [
         {
-            "id": e["id"],
+            "id": str(i + 1),
             "title": e["title"],
             "topics": e["topics"],
             "description": e.get("description", "")[:500],
         }
-        for e in entries
+        for i, e in enumerate(entries)
     ]
+    schema = Briefs.model_json_schema()
+    schema["properties"]["events"]["minItems"] = len(entries)
+    schema["properties"]["events"]["maxItems"] = len(entries)
+    schema["$defs"]["Brief"]["properties"]["id"]["enum"] = list(aliases)
     try:
         with httpx.Client(
             timeout=httpx.Timeout(config.model_timeout_seconds, connect=5),
@@ -73,7 +78,7 @@ def generate_draft(config, overview):
                         "json_schema": {
                             "name": "briefs",
                             "strict": True,
-                            "schema": Briefs.model_json_schema(),
+                            "schema": schema,
                         },
                     },
                 },
@@ -85,36 +90,39 @@ def generate_draft(config, overview):
                 response.json()["choices"][0]["message"]["content"]
             )
         ids = [b.id for b in result.events]
-        if len(set(ids)) != len(ids) or set(ids) != {e["id"] for e in entries}:
+        if len(set(ids)) != len(ids) or set(ids) != set(aliases):
             raise ValueError("Mismatched entries")
-        summaries = {b.id: b.summary.strip() for b in result.events}
-        blocks = [
-            f"Коллеги, добрый день!\n\nМероприятий в подборке: {len(entries)}. Ниже кратко о каждом событии по нашим направлениям. Конференции — на следующие три месяца, ивенты — на две недели. Только мероприятия {overview.get('year', config.catalog_year)} года."
-        ]
-        for i, e in enumerate(entries, 1):
-            block = f"{i}. " + event_block(Entry.model_validate(e))
-            if e.get("description") and summaries[e["id"]]:
-                block += "\n\n" + summaries[e["id"]]
-            blocks.append(block)
-        blocks.append(
-            "Полная подборка и календарь — "
-            + config.public_url
-            + "\nЕсли планируете участвовать, отметьте «Пойду» в сервисе."
-        )
-        return {
-            "parts": message_parts(
-                blocks, datetime.fromisoformat(overview["eventStart"])
-            ),
-            "model": config.model_name,
-            "asOf": overview["asOf"],
-            "briefs": summaries,
-            "reviewRequired": True,
-        }
+        summaries = {aliases[b.id]: b.summary.strip() for b in result.events}
+        return compose_draft(config, overview, summaries)
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
         raise HTTPException(
             502,
             "ИИ не смог подготовить сообщение. Попробуйте ещё раз; шаблон остаётся доступен.",
         ) from None
+
+
+def compose_draft(config, overview, summaries):
+    entries = overview["conferences"] + overview["events"]
+    blocks = [
+        f"Коллеги, добрый день!\n\nМероприятий в подборке: {len(entries)}. Ниже кратко о каждом событии по нашим направлениям. Конференции — на следующие три месяца, ивенты — на две недели. Только мероприятия {overview.get('year', config.catalog_year)} года."
+    ]
+    for i, e in enumerate(entries, 1):
+        block = f"{i}. " + event_block(Entry.model_validate(e))
+        if e.get("description") and summaries[e["id"]]:
+            block += "\n\n" + summaries[e["id"]]
+        blocks.append(block)
+    blocks.append(
+        "Полная подборка и календарь — "
+        + config.public_url
+        + "\nЕсли планируете участвовать, отметьте «Пойду» в сервисе."
+    )
+    return {
+        "parts": message_parts(blocks, datetime.fromisoformat(overview["eventStart"])),
+        "model": config.model_name,
+        "asOf": overview["asOf"],
+        "briefs": summaries,
+        "reviewRequired": True,
+    }
 
 
 class DigestWorker:
@@ -158,7 +166,8 @@ class DigestWorker:
                     json.dumps(
                         {
                             "model": self.config.model_name,
-                            "version": "draft-5-short-briefs",
+                            "version": "draft-7-unified",
+                            "appUrl": self.config.public_url,
                             "year": self.config.catalog_year,
                             "kind": kind,
                             "day": now().astimezone(MSK).date().isoformat(),
@@ -213,15 +222,29 @@ class DigestWorker:
                             "reviewRequired": False,
                         }
                     else:
-                        parts = []
                         briefs = {}
-                        for offset in range(0, len(entries), 2):
+                        missing = []
+                        for event in entries:
+                            cached_brief = self.db.get_setting(
+                                "ai-summary:" + event["id"], {}
+                            )
+                            if not event.get("description"):
+                                briefs[event["id"]] = ""
+                            elif (
+                                cached_brief.get("descriptionHash")
+                                == digest(event["description"])
+                                and cached_brief.get("model") == self.config.model_name
+                            ):
+                                briefs[event["id"]] = cached_brief["text"]
+                            else:
+                                missing.append(event)
+                        for offset in range(0, len(missing), 2):
                             if (
                                 getattr(self, "stop", None) is not None
                                 and self.stop.is_set()
                             ):
                                 return
-                            ids = {e["id"] for e in entries[offset : offset + 2]}
+                            ids = {e["id"] for e in missing[offset : offset + 2]}
                             batch = {
                                 **selection,
                                 "conferences": [
@@ -234,7 +257,6 @@ class DigestWorker:
                                 ],
                             }
                             result = generate_draft(self.config, batch)
-                            parts.extend(result["parts"])
                             briefs.update(result.get("briefs", {}))
                             for event in batch["conferences"] + batch["events"]:
                                 summary = result.get("briefs", {}).get(event["id"], "")
@@ -249,7 +271,7 @@ class DigestWorker:
                                             "model": self.config.model_name,
                                         },
                                     )
-                        result = {**result, "parts": parts, "briefs": briefs}
+                        result = compose_draft(self.config, selection, briefs)
                     if kind == "week":
                         result["parts"] = [
                             p.replace(

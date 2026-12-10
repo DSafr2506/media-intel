@@ -47,6 +47,10 @@ def google(service_fixture):  # noqa: F811
             return httpx.Response(200)
         if request.url.path.endswith("/calendars"):
             return httpx.Response(200, json={"id": "app-calendar"})
+        if request.method == "GET" and request.url.path.endswith(
+            "/calendars/app-calendar"
+        ):
+            return httpx.Response(200, json={"id": "app-calendar"})
         key = request.url.path.split("/")[-1]
         if request.method == "GET":
             return (
@@ -371,3 +375,82 @@ def test_primary_rejects_overview_and_insufficient_scope(google):
         == 400
     )
     assert gateway.read(uid) is None
+
+
+def test_primary_reconnect_restores_ids_without_duplicates(google):
+    client, db, uid, gateway, calls, remote = google
+    client.put("/api/me/plans/real", json={"decision": "going", "revision": 0})
+    gateway.save(
+        uid, {"refresh": "REFRESH", "target": "primary", "mode": "plan", "events": {}}
+    )
+    gateway.sync(uid)
+    assert len(remote) == 1
+    old_ids = set(remote)
+    gateway.disconnect(uid)
+    assert gateway.read(uid) is None
+    ledger = db.get_setting("google-ledger:" + uid + ":primary")
+    assert "REFRESH" not in ledger and "ACCESS" not in ledger
+    r = client.post(
+        "/api/me/google/connect", json={"target": "primary", "mode": "plan"}
+    )
+    state = parse_qs(urlsplit(r.json()["url"]).query)["state"][0]
+    assert (
+        client.get(
+            "/api/me/google/callback",
+            params={"state": state, "code": "new"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    gateway.sync(uid)
+    assert set(remote) == old_ids
+    client.put("/api/me/plans/real", json={"decision": "none", "revision": 1})
+    due(gateway, uid)
+    assert remote == {}
+
+
+def test_secondary_calendar_reconnect_reuses_existing_calendar(google):
+    client, db, uid, gateway, calls, remote = google
+    client.put("/api/me/plans/real", json={"decision": "going", "revision": 0})
+    gateway.save(
+        uid, {"refresh": "REFRESH", "target": "app", "mode": "plan", "events": {}}
+    )
+    gateway.sync(uid)
+    before_ids = set(remote)
+    before_creates = sum(
+        r.method == "POST" and r.url.path.endswith("/calendars") for r in calls
+    )
+    gateway.disconnect(uid)
+    state = connect(client)
+    assert (
+        client.get(
+            "/api/me/google/callback",
+            params={"state": state, "code": "new"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    gateway.sync(uid)
+    assert set(remote) == before_ids
+    assert (
+        sum(r.method == "POST" and r.url.path.endswith("/calendars") for r in calls)
+        == before_creates
+    )
+
+
+def test_secondary_restore_does_not_use_calendar_without_access(google):
+    client, db, uid, gateway, calls, remote = google
+    gateway.save(
+        uid,
+        {
+            "refresh": "REFRESH",
+            "target": "app",
+            "mode": "plan",
+            "events": {"old": {"id": "old-id", "hash": "old"}},
+            "restoreCalendar": "unavailable-calendar",
+        },
+    )
+    gateway.sync(uid)
+    assert gateway.read(uid)["calendar"] == "app-calendar"
+    assert gateway.read(uid)["events"] == {}
+    assert not any("unavailable-calendar/events" in str(r.url) for r in calls)

@@ -14,7 +14,7 @@ from .planning import Planning
 from .overview import Overview
 from .google_calendar import GoogleCalendar
 from .drafts import DigestWorker
-from .schedule import next_collection
+from .schedule import next_collection, recover_collections
 
 
 async def run_worker(config):
@@ -28,6 +28,7 @@ async def run_worker(config):
         leader.close()
         db.close()
         raise RuntimeError("Another Media Intel worker is already running")
+    recover_collections(db, now(), config.collection_weekday, config.collection_hour)
     stop, thread_stop = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
     for value in (signal.SIGTERM, signal.SIGINT):
@@ -50,7 +51,9 @@ async def run_worker(config):
             record.update(
                 lastAttempt=stamp(),
                 status="collecting",
-                nextRun=(now() + timedelta(minutes=30)).isoformat(),
+                nextRun=next_collection(
+                    now(), config.collection_weekday, config.collection_hour
+                ).isoformat(),
             )
             db.put("sources", record["id"], record)
             try:
