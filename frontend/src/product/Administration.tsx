@@ -16,6 +16,18 @@ interface Source {
 interface Member extends User {
   active: number;
 }
+interface ModelStatus {
+  modelEnabled: boolean;
+  modelName: string;
+  modelUsage: {
+    month: string;
+    requests: number;
+    requestLimit: number;
+    inputTokens: number;
+    outputTokens: number;
+    unreportedUsage: number;
+  };
+}
 
 export function Administration({
   user,
@@ -32,10 +44,13 @@ export function Administration({
     [link, setLink] = useState(""),
     [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<LiveEntry | null>(null);
+  const [model, setModel] = useState<ModelStatus | null>(null);
   async function load() {
     setSources((await request<{ sources: Source[] }>("sources")).sources);
-    if (user.role === "admin")
+    if (user.role === "admin") {
       setUsers((await request<{ users: Member[] }>("admin/users")).users);
+      setModel(await request<ModelStatus>("admin/status"));
+    }
   }
   useEffect(() => {
     void load().catch((e) => setError(e.message));
@@ -80,6 +95,21 @@ export function Administration({
   return (
     <div className="product-settings">
       <h2>Управление каталогом</h2>
+      {model && (
+        <section className="product-panel">
+          <h3>Обработка через ИИ</h3>
+          <p>{model.modelEnabled ? model.modelName : "ИИ отключён"}</p>
+          <p>
+            Запросы за {model.modelUsage.month} (UTC): {model.modelUsage.requests}
+            {" / "}{model.modelUsage.requestLimit}. Входные токены: {model.modelUsage.inputTokens.toLocaleString("ru-RU")},
+            {" "}выходные: {model.modelUsage.outputTokens.toLocaleString("ru-RU")}.
+          </p>
+          {model.modelUsage.unreportedUsage > 0 && (
+            <p className="muted">Попыток без подтверждённого расхода токенов: {model.modelUsage.unreportedUsage}. Итоговую стоимость проверяйте у провайдера.</p>
+          )}
+          <p className="small muted">Лимит общий для команды и включает неудачные попытки. Параметры подключения задаются на сервере.</p>
+        </section>
+      )}
       {error && (
         <p className="notice error" role="alert">
           {error}

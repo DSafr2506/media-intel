@@ -459,7 +459,9 @@ def create_service(config=None):
         from .drafts import generate_draft
 
         actor = user(request)
-        return generate_draft(config, app.state.overview.preview(actor["id"]))
+        return generate_draft(
+            config, app.state.overview.preview(actor["id"]), app.state.db
+        )
 
     @app.get("/api/me/overview")
     def overview(request: Request):
@@ -798,7 +800,11 @@ def create_service(config=None):
     @app.get("/api/admin/status")
     def status(request: Request):
         admin(request)
+        from .model_client import model_usage
+
         return {
+            "modelProvider": config.model_provider,
+            "modelUsage": model_usage(app.state.db, config),
             "worker": app.state.db.get_setting("worker", {}),
             "models": MODEL_CANDIDATES,
             "modelEnabled": config.model_enabled,

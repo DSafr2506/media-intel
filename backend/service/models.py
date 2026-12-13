@@ -3,14 +3,15 @@
 import hashlib
 from html.parser import HTMLParser
 from typing import Literal
-import httpx
 from pydantic import BaseModel, Field, ConfigDict
 from backend.app.catalog import Entry
+from .model_client import ModelClient
 
 EXTRACTION_VERSION = "evidence-3"
 
 MODEL_CANDIDATES = {
     "extraction": [
+        "Qwen/Qwen3.5-35B-A3B",
         "Qwen/Qwen3-4B-Instruct-2507",
         "t-tech/T-lite-it-2.1",
         "yandex/YandexGPT-5-Lite-8B-instruct",
@@ -76,8 +77,9 @@ class ExtractionBatch(BaseModel):
 
 
 class ModelGateway:
-    def __init__(self, config):
+    def __init__(self, config, db=None):
         self.config = config
+        self.client = ModelClient(config, db)
 
     def extract(self, html, source, checked_at):
         if not self.config.model_enabled:
@@ -94,42 +96,17 @@ class ModelGateway:
             "Use pending unless the document explicitly states scheduled or cancelled. Do not mix different events. "
             "Return only the JSON matching the supplied schema."
         )
-        with httpx.Client(
-            timeout=httpx.Timeout(self.config.model_timeout_seconds, connect=5),
-            trust_env=False,
-        ) as client:
-            response = client.post(
-                self.config.model_url.rstrip("/") + "/chat/completions",
-                headers={
-                    "Authorization": "Bearer "
-                    + self.config.model_api_key.get_secret_value()
-                }
-                if self.config.model_api_key.get_secret_value()
-                else {},
-                json={
-                    "model": self.config.model_name,
-                    "temperature": 0,
-                    "max_tokens": 3000,
-                    "messages": [
-                        {"role": "system", "content": instruction},
-                        {"role": "user", "content": content},
-                    ],
-                    "response_format": {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "events",
-                            "strict": True,
-                            "schema": schema,
-                        },
-                    },
-                },
+        batch = ExtractionBatch.model_validate_json(
+            self.client.complete(
+                [
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": content},
+                ],
+                schema,
+                "events",
+                3000,
             )
-            response.raise_for_status()
-            if len(response.content) > 200000:
-                raise ValueError("Model response exceeds limit")
-            batch = ExtractionBatch.model_validate_json(
-                response.json()["choices"][0]["message"]["content"]
-            )
+        )
         result = []
         for value in batch.events:
             quotes = (
@@ -140,7 +117,8 @@ class ModelGateway:
             )
             if any(quote and quote not in content for quote in quotes):
                 continue
-            normalize = lambda text: " ".join(text.casefold().split())
+            def normalize(text):
+                return " ".join(text.casefold().split())
             if not value.title.strip() or normalize(value.title) not in normalize(
                 content
             ):

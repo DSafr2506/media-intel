@@ -7,6 +7,7 @@ from backend.app.collector import fetch_page, extract, SourceSpec, USER_AGENT
 from backend.app.catalog import Entry, current_time
 from .identity import identifier, stamp
 from .models import EXTRACTION_VERSION, ModelGateway
+from .model_client import model_identity
 from .catalog_window import catalog_event
 from .organizers import extract_organizer
 
@@ -48,7 +49,7 @@ class Links(HTMLParser):
 class Collector:
     def __init__(self, db, config, bot):
         self.db, self.config, self.bot = db, config, bot
-        self.models = ModelGateway(config)
+        self.models = ModelGateway(config, db)
 
     def page(self, url, root, policy):
         if not policy.can_fetch(USER_AGENT, url):
@@ -108,7 +109,7 @@ class Collector:
                     + EXTRACTION_VERSION
                     + "|"
                     + json.dumps(source.model_dump(), sort_keys=True)
-                    + self.config.model_name
+                    + model_identity(self.config)
                     + hashlib.sha256(self.config.model_url.encode()).hexdigest()
                     + str(self.config.model_enabled)
                     + str(self.config.model_text_chars)

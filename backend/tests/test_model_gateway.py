@@ -33,7 +33,14 @@ def extraction(monkeypatch):
         )
 
     monkeypatch.setattr(httpx.Client, "post", respond)
-    gateway = ModelGateway(Config(model_enabled=True))
+    gateway = ModelGateway(
+        Config(
+            model_enabled=True,
+            model_provider="local",
+            model_url="http://127.0.0.1:8080/v1",
+            model_name="qwen3-4b",
+        )
+    )
     source = SourceSpec(url="https://example.org/event", official=True)
 
     def run(content="AI Meetup. 15 января. Улица 1. Регистрация открыта"):

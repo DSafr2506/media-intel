@@ -13,12 +13,15 @@ class Config(BaseModel):
     )
     public_url: str = "http://127.0.0.1:8000"
     telegram_token: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
-    model_url: str = "http://127.0.0.1:8080/v1"
-    model_name: str = "qwen3-4b"
+    model_provider: Literal["dashscope", "openai", "local"] = "dashscope"
+    model_url: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    model_name: str = "qwen3.5-35b-a3b"
     model_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""), repr=False)
     model_enabled: bool = False
     model_text_chars: int = Field(default=4000, ge=1000, le=18000)
     model_timeout_seconds: int = Field(default=180, ge=15, le=600)
+    model_max_output_tokens: int = Field(default=3000, ge=256, le=8000)
+    model_monthly_request_limit: int = Field(default=1000, ge=1, le=1000000)
     google_client_id: str = ""
     google_client_secret: SecretStr = Field(
         default_factory=lambda: SecretStr(""), repr=False
@@ -33,6 +36,23 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def validate_deployment(self):
+        endpoint = urlsplit(self.model_url)
+        if (
+            endpoint.scheme not in ("http", "https")
+            or not endpoint.hostname
+            or endpoint.username
+            or endpoint.password
+            or endpoint.query
+            or endpoint.fragment
+        ):
+            raise ValueError(
+                "MODEL_URL must be an API base URL without credentials or query"
+            )
+        if self.model_provider != "local":
+            if endpoint.scheme != "https":
+                raise ValueError("External model API requires HTTPS")
+            if self.model_enabled and not self.model_api_key.get_secret_value():
+                raise ValueError("External model API requires MODEL_API_KEY")
         google = [
             bool(self.google_client_id),
             bool(self.google_client_secret.get_secret_value()),
@@ -83,12 +103,19 @@ class Config(BaseModel):
             ),
             public_url=os.getenv("PUBLIC_APP_URL", "http://127.0.0.1:8000").rstrip("/"),
             telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
-            model_url=os.getenv("MODEL_URL", "http://127.0.0.1:8080/v1"),
+            model_provider=os.getenv("MODEL_PROVIDER", "dashscope"),
+            model_url=os.getenv(
+                "MODEL_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+            ),
             model_api_key=os.getenv("MODEL_API_KEY", ""),
-            model_name=os.getenv("MODEL_NAME", "qwen3-4b"),
+            model_name=os.getenv("MODEL_NAME", "qwen3.5-35b-a3b"),
             model_text_chars=os.getenv("MODEL_TEXT_CHARS", "4000"),
             model_timeout_seconds=os.getenv("MODEL_TIMEOUT_SECONDS", "180"),
             model_enabled=os.getenv("MODEL_ENABLED", "false"),
+            model_max_output_tokens=os.getenv("MODEL_MAX_OUTPUT_TOKENS", "3000"),
+            model_monthly_request_limit=os.getenv(
+                "MODEL_MONTHLY_REQUEST_LIMIT", "1000"
+            ),
             google_client_id=os.getenv("GOOGLE_CLIENT_ID", ""),
             google_client_secret=os.getenv("GOOGLE_CLIENT_SECRET", ""),
             google_token_key=os.getenv("GOOGLE_TOKEN_KEY", ""),

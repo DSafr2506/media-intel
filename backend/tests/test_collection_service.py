@@ -119,6 +119,7 @@ def test_untrusted_domain_and_tracking_links():
 def test_model_candidates_never_self_verify_and_quotes_must_exist(monkeypatch):
     class Response:
         content = b"{}"
+        status_code = 200
 
         def raise_for_status(self):
             pass
@@ -151,7 +152,14 @@ def test_model_candidates_never_self_verify_and_quotes_must_exist(monkeypatch):
             }
 
     monkeypatch.setattr("httpx.Client.post", lambda *args, **kwargs: Response())
-    gateway = ModelGateway(Config(model_enabled=True))
+    gateway = ModelGateway(
+        Config(
+            model_enabled=True,
+            model_provider="local",
+            model_url="http://127.0.0.1:8080/v1",
+            model_name="qwen3-4b",
+        )
+    )
     source = SourceSpec(url="https://example.org/event", official=True)
     now = datetime.now(timezone.utc)
     entries = gateway.extract(

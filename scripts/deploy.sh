@@ -9,8 +9,11 @@ image="$(docker compose config --format json | python3 -c 'import json,sys; prin
 [[ "$image" =~ ^ghcr.io/.+(:[a-f0-9]{40}|@sha256:[a-f0-9]{64})$ ]] || { echo 'Set APP_IMAGE to a tested GHCR commit tag or digest.' >&2; exit 1; }
 # Fail before stopping existing services if the new image cannot be downloaded.
 docker compose pull api worker migrate
+# Validate keys, provider and endpoint before stopping the current application.
+docker compose run --rm --no-deps --entrypoint python migrate -c 'from backend.service.config import Config; Config.from_env()'
 model_enabled="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["api"]["environment"].get("MODEL_ENABLED","false").lower())')"
-if [ "$model_enabled" = 'true' ]; then
+model_provider="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["api"]["environment"].get("MODEL_PROVIDER","dashscope"))')"
+if [ "$model_enabled" = 'true' ] && [ "$model_provider" = 'local' ]; then
   [ -s models/extraction.gguf ] || { echo 'Download and verify model weights first.' >&2; exit 1; }
   docker compose --profile models build model
 fi
@@ -19,7 +22,7 @@ if docker compose ps --status running --services | grep -qx 'db'; then
   ./scripts/backup.sh "${BACKUP_DIRECTORY:?Set BACKUP_DIRECTORY outside this checkout}"
 fi
 docker compose stop api worker
-if [ "$model_enabled" = 'true' ]; then
+if [ "$model_enabled" = 'true' ] && [ "$model_provider" = 'local' ]; then
   docker compose --profile models up -d model
 fi
 docker compose up -d db

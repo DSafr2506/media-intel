@@ -47,7 +47,15 @@ def test_ai_briefs_preserve_dates_links_and_use_only_public_data(monkeypatch):
         )
 
     monkeypatch.setattr(httpx.Client, "post", respond)
-    result = generate_draft(Config(model_enabled=True), overview)
+    result = generate_draft(
+        Config(
+            model_enabled=True,
+            model_provider="local",
+            model_url="http://127.0.0.1:8080/v1",
+            model_name="qwen3-4b",
+        ),
+        overview,
+    )
     text = "\n".join(result["parts"])
     assert "Обсудят машинное обучение." in text
     assert "https://example.org/event" in text and "10.12.2026" in text
@@ -80,7 +88,15 @@ def test_unknown_model_event_is_rejected(monkeypatch):
         ),
     )
     with pytest.raises(HTTPException) as exc:
-        generate_draft(Config(model_enabled=True), overview)
+        generate_draft(
+            Config(
+                model_enabled=True,
+                model_provider="local",
+                model_url="http://127.0.0.1:8080/v1",
+                model_name="qwen3-4b",
+            ),
+            overview,
+        )
     assert exc.value.status_code == 502
 
 
@@ -93,7 +109,12 @@ def test_background_digests_are_cached_and_rebuilt_on_changes(tmp_path, monkeypa
 
     db = Storage("sqlite:///" + str(tmp_path / "drafts.db"))
     migrate(db)
-    config = Config(model_enabled=True)
+    config = Config(
+        model_enabled=True,
+        model_provider="local",
+        model_url="http://127.0.0.1:8080/v1",
+        model_name="qwen3-4b",
+    )
     uid = Identity(db, config).create_admin(
         "draft@example.org", "long-test-password-2026", "Test"
     )
@@ -117,7 +138,7 @@ def test_background_digests_are_cached_and_rebuilt_on_changes(tmp_path, monkeypa
 
     calls = []
 
-    def generate(config, overview):
+    def generate(config, overview, db=None):
         calls.append(overview)
         return {
             "parts": ["ИИ-обзор"],
@@ -137,6 +158,9 @@ def test_background_digests_are_cached_and_rebuilt_on_changes(tmp_path, monkeypa
     e["description"] = "Обновлённая программа"
     worker.run()
     assert len(calls) == 2
+    changed = config.model_copy(update={"model_url": "http://127.0.0.1:8081/v1"})
+    DigestWorker(db, changed, Overview()).run()
+    assert len(calls) == 3  # Same name at a different provider must not reuse briefs.
     db.close()
 
 
