@@ -3,10 +3,12 @@
 import calendar
 from datetime import datetime, time, timedelta
 from typing import Literal
+from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 from fastapi import HTTPException
 from backend.app.catalog import MSK, CITIES, parse_time, public_entry, verification
 from .identity import now
+from .catalog_window import catalog_event
 
 
 class OverviewPreferences(BaseModel):
@@ -38,9 +40,13 @@ def add_months(day, months):
     )
 
 
-def period_bounds(at):
+def period_bounds(at, year=None):
     day = at.astimezone(MSK).date()
-    return day, add_months(day, 3), day + timedelta(days=14)
+    year = year if year is not None else day.year
+    day = max(day, day.replace(year=year, month=1, day=1))
+    limit = day.replace(year=year + 1, month=1, day=1)
+    day = min(day, limit - timedelta(days=1))
+    return day, min(add_months(day, 3), limit), min(day + timedelta(days=14), limit)
 
 
 def clean(value, limit):
@@ -49,9 +55,11 @@ def clean(value, limit):
 
 
 def display_date(entry):
+    zone = ZoneInfo(entry.eventZone) if entry.eventZone else MSK
+    label = entry.eventZone if zone != MSK else "МСК"
     start, end = (
-        parse_time(entry.start).astimezone(MSK),
-        parse_time(entry.end).astimezone(MSK),
+        parse_time(entry.start).astimezone(zone),
+        parse_time(entry.end).astimezone(zone),
     )
     last = end - timedelta(microseconds=1)
     if entry.allDay:
@@ -61,8 +69,8 @@ def display_date(entry):
             else f"{start:%d.%m.%Y}–{last:%d.%m.%Y}"
         ) + " · весь день"
     if start.date() == last.date():
-        return f"{start:%d.%m.%Y} · {start:%H:%M}–{end:%H:%M} МСК"
-    return f"{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M} МСК"
+        return f"{start:%d.%m.%Y} · {start:%H:%M}–{end:%H:%M} {label}"
+    return f"{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M} {label}"
 
 
 def event_block(entry):
@@ -107,9 +115,9 @@ def message_parts(blocks, as_of):
     ]
 
 
-def build_overview(entries, preferences, at=None):
+def build_overview(entries, preferences, at=None, year=None):
     at = at or now()
-    start, conference_end, event_end = period_bounds(at)
+    start, conference_end, event_end = period_bounds(at, year)
     begin = datetime.combine(start, time.min, MSK)
     ends = {
         "conference": datetime.combine(conference_end, time.min, MSK),
@@ -118,6 +126,8 @@ def build_overview(entries, preferences, at=None):
     selected = {"conference": [], "local": []}
     held, undated = 0, 0
     for entry in entries:
+        if not catalog_event(entry, at, year):
+            continue
         if entry.isDemo or (
             preferences.topics
             and not set(entry.topics).intersection(preferences.topics)
@@ -168,6 +178,7 @@ def build_overview(entries, preferences, at=None):
         )
     parts = message_parts(blocks, start)
     return {
+        "year": start.year,
         "asOf": at.isoformat(),
         "conferenceStart": start.isoformat(),
         "conferenceEnd": (conference_end - timedelta(days=1)).isoformat(),
@@ -210,7 +221,12 @@ class Overview:
     def preview(self, user_id, at=None):
         preferences = self.preferences(user_id)
         return {
-            **build_overview(self.planning.entries(), preferences, at),
+            **build_overview(
+                self.planning.entries(),
+                preferences,
+                at,
+                self.planning.identity.config.catalog_year,
+            ),
             "preferences": preferences.model_dump(),
         }
 

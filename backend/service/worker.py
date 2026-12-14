@@ -1,4 +1,4 @@
-"""One PostgreSQL-elected worker for collection and Telegram delivery."""
+"""PostgreSQL-elected worker for the catalog graph, digests and Telegram."""
 
 import asyncio
 import signal
@@ -10,6 +10,12 @@ from .storage import Storage
 from .identity import Identity, now, stamp
 from .bot import TeamBot
 from .collection import Collector
+from .planning import Planning
+from .overview import Overview
+from .google_calendar import GoogleCalendar
+from .drafts import DigestWorker
+from .agent import build_agent
+from .schedule import recover_collections
 
 
 async def run_worker(config):
@@ -23,6 +29,7 @@ async def run_worker(config):
         leader.close()
         db.close()
         raise RuntimeError("Another Media Intel worker is already running")
+    recover_collections(db, now(), config.collection_weekday, config.collection_hour)
     stop, thread_stop = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
     for value in (signal.SIGTERM, signal.SIGINT):
@@ -36,57 +43,39 @@ async def run_worker(config):
     collector = Collector(db, config, bot)
     collector.stop = thread_stop
 
-    def collect_due():
-        for record in db.rows("sources"):
-            if thread_stop.is_set():
-                break
-            if not record.get("enabled", True) or record.get("nextRun", "") > stamp():
-                continue
-            record.update(
-                lastAttempt=stamp(),
-                status="collecting",
-                nextRun=(now() + timedelta(minutes=30)).isoformat(),
-            )
-            db.put("sources", record["id"], record)
-            try:
-                details = collector.run(record)
-                update = {
-                    **details,
-                    "lastSuccess": stamp(),
-                    "status": "ok" if details["count"] else "no_events",
-                    "error": "",
-                    "failures": 0,
-                    "nextRun": (now() + timedelta(hours=3)).isoformat(),
-                }
-            except Exception:
-                attempts = min(record.get("failures", 0) + 1, 6)
-                update = {
-                    "status": "error",
-                    "error": "Источник недоступен или формат не поддержан. Сохранены последние сведения.",
-                    "failures": attempts,
-                    "nextRun": (
-                        now() + timedelta(minutes=min(15 * 2**attempts, 360))
-                    ).isoformat(),
-                }
-            latest = next(
-                (r for r in db.rows("sources") if r["id"] == record["id"]), record
-            )
-            db.put(
-                "sources",
-                record["id"],
-                {**latest, **update, "lastAttempt": record["lastAttempt"]},
-            )
-
+    planning = Planning(db, Identity(db, config))
+    google = GoogleCalendar(db, config, planning, Overview(db, planning))
+    google.stop = thread_stop
+    agent = build_agent(db, config, collector, google, thread_stop)
+    digests = DigestWorker(db, config, Overview(db, planning))
+    digests.stop = thread_stop
+    digest_task = None
+    google_task = None
     collection_task = None
     try:
         while not stop.is_set():
             leader.execute(
                 text("SELECT 1")
             )  # Lost leadership connection stops all new work.
+            if google_task is not None and google_task.done():
+                google_task.result()
+                google_task = None
+            calendar_due = collection_task is not None
             if collection_task is None or collection_task.done():
                 if collection_task is not None:
-                    collection_task.result()
-                collection_task = asyncio.create_task(asyncio.to_thread(collect_due))
+                    calendar_due = "calendar_status" not in collection_task.result()
+                collection_task = asyncio.create_task(
+                    asyncio.to_thread(agent.invoke, {"trigger": "catalog"})
+                )
+            if calendar_due and google_task is None:
+                # Keep personal plans responsive during a slow website crawl.
+                google_task = asyncio.create_task(
+                    asyncio.to_thread(agent.invoke, {"trigger": "calendar"})
+                )
+            if digest_task is None or digest_task.done():
+                if digest_task is not None:
+                    digest_task.result()
+                digest_task = asyncio.create_task(asyncio.to_thread(digests.run))
             await bot.tick()
             db.setting("worker", {"lastSeen": stamp(), "bot": bot.status()})
             with db.connect() as conn:
@@ -107,8 +96,10 @@ async def run_worker(config):
     finally:
         thread_stop.set()
         try:
-            if collection_task:
-                await collection_task
+            await asyncio.gather(
+                *(task for task in (collection_task, google_task, digest_task) if task),
+                return_exceptions=True,
+            )
         finally:
             await bot.close()
             leader.close()

@@ -1,7 +1,7 @@
 """Shared catalog and conservative publication gate. No model can set 'verified'."""
 from datetime import datetime, timedelta, timezone
 from typing import Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, model_validator
 
 MSK = ZoneInfo('Europe/Moscow')
@@ -28,6 +28,10 @@ class Entry(BaseModel):
     cityLabel: str = ''
     address: str = ''
     venue: str = ''
+    organizer: str = ''
+    country: str = ''
+    eventZone: str = ''
+    attendanceMode: Literal['', 'online', 'offline', 'hybrid'] = ''
     topics: list[str] = Field(default_factory=list)
     start: str | None = None
     end: str | None = None
@@ -45,6 +49,11 @@ class Entry(BaseModel):
 
     @model_validator(mode='after')
     def dates_valid(self):
+        if self.eventZone:
+            try:
+                ZoneInfo(self.eventZone)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError('Неизвестный часовой пояс') from exc
         if self.start:
             start = parse_time(self.start)
             if self.end and parse_time(self.end) <= start:
@@ -61,14 +70,20 @@ def verification(entry: Entry, now: datetime | None = None):
     if entry.status == 'cancelled':
         return 'cancelled', 'Мероприятие отменено'
     if entry.status == 'disputed':
-        return 'disputed', 'Источники расходятся'
+        return 'disputed', entry.evidence.get('reason') or 'Источники расходятся'
     if entry.status != 'active':
-        return 'pending', 'Требуется проверка'
+        return 'pending', entry.evidence.get('reason') or 'Требуется проверка'
     if not entry.sourceOfficial or not entry.sourceUrl.startswith('https://'):
         return 'pending', 'Нет подтверждённого первоисточника'
     if not entry.start or not entry.end or not entry.evidence.get('date'):
         return 'pending', 'Дата не подтверждена источником'
-    if entry.city not in CITIES:
+    international = (
+        entry.service == 'conference' and entry.city == 'other'
+        and entry.cityLabel and entry.country and entry.organizer and entry.eventZone
+        and entry.attendanceMode in ('offline', 'hybrid')
+        and entry.evidence.get('verifiedBy') and entry.evidence.get('organizer') == entry.organizer
+    )
+    if entry.city not in CITIES and not international:
         return 'pending', 'Город не определён'
     if entry.city != 'online' and (not entry.address or not entry.evidence.get('location')):
         return 'pending', 'Адрес не подтверждён источником'

@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
+from fastapi.responses import JSONResponse, HTMLResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -17,12 +17,42 @@ from backend.app.catalog import Entry, public_entry
 from backend.app.collector import SourceSpec, public_host
 from backend.app.plans import weekly_plan
 from .config import Config
+from .confirmations import annotate, confirmed, fingerprint
+from .publications import publication
+from .publication_options import (
+    Options,
+    Publication,
+    Template,
+    Record,
+    library,
+    mutate,
+    periods,
+)
+from .briefs import public_brief, brief_notice
+from .drafts import draft_view, generate_draft
+from .extraction_jobs import current_results
+from .verification import decisions_for, apply_decision
+from .discovery_jobs import job_key, queue_discovery, results as discovery_results
 from .storage import Storage
 from .identity import Identity, digest, stamp, identifier, now
 from .planning import Planning, PlanInput
 from .overview import Overview, OverviewPreferences
 from .calendar import calendar_feed, snapshot
 from .models import MODEL_CANDIDATES
+from .google_calendar import GoogleCalendar
+
+
+class OAuthAccessFilter(logging.Filter):
+    def filter(self, record):
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            args = list(record.args)
+            if str(args[2]).split("?")[0] == "/api/me/google/callback":
+                args[2] = "/api/me/google/callback"
+                record.args = tuple(args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(OAuthAccessFilter())
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,6 +96,15 @@ class Subscription(BaseModel):
 
 class SourceInput(SourceSpec):
     discover: bool = True
+    organizer: str = Field(default="", max_length=300)
+    eventZone: str = Field(default="", max_length=80)
+    eventCity: str = Field(default="", max_length=120)
+    eventCountry: str = Field(default="", max_length=120)
+
+
+class Confirmation(BaseModel):
+    revision: str = Field(max_length=128)
+    confirmed: bool
 
 
 class Review(BaseModel):
@@ -80,6 +119,10 @@ class Review(BaseModel):
 
 class FeedOptions(BaseModel):
     mode: Literal["plan", "overview"] = "plan"
+
+
+class GoogleOptions(FeedOptions):
+    target: Literal["app", "primary"] = "primary"
 
 
 class Pair(BaseModel):
@@ -126,6 +169,9 @@ def create_service(config=None):
             app.state.identity = Identity(db, config)
             app.state.planning = Planning(db, app.state.identity)
             app.state.overview = Overview(db, app.state.planning)
+            app.state.google = GoogleCalendar(
+                db, config, app.state.planning, app.state.overview
+            )
             yield
         finally:
             db.close()
@@ -308,14 +354,105 @@ def create_service(config=None):
 
     @app.get("/api/events")
     def events(request: Request):
-        user(request)
+        actor = user(request)
+        registry = {}
+        confirmations = app.state.db.get_setting("event-confirmations", {})
+        decisions = decisions_for(app.state.db, config.catalog_year)
+        announcements = discovery_results(app.state.db, config.catalog_year)
+        extractions = (
+            current_results(app.state.db, config.catalog_year, announcements)
+            if actor["role"] in ("editor", "admin")
+            else {}
+        )
+        with app.state.db.connect() as conn:
+            for row in conn.execute(
+                "SELECT id,series_id,event_id,seed FROM conference_editions WHERE year=?",
+                (config.catalog_year,),
+            ):
+                seed = json.loads(row["seed"])
+                date = seed["dateRaw"].strip()
+                registry[row["event_id"]] = {
+                    "seriesId": row["series_id"],
+                    "editionId": row["id"],
+                    "announcement": announcements.get(row["id"]),
+                    "extraction": extractions.get(row["id"]),
+                    "resolution": decisions.get(row["event_id"], {}).get("resolution")
+                    if actor["role"] in ("editor", "admin")
+                    else None,
+                    "verificationIssues": decisions.get(row["event_id"], {}).get(
+                        "reasons", []
+                    ),
+                    "registryDate": (
+                        f"{seed['month']} {seed['year']} · {date}"
+                        if date and date.casefold() != "tbd"
+                        else None
+                    ),
+                }
         return {
+            "publicationPeriods": periods(now(), config.catalog_year),
             "entries": [
-                {**public_entry(e), "revision": revision(e.model_dump())}
-                for e in app.state.planning.entries()
+                {
+                    **public_entry(e),
+                    **registry.get(e.id, {}),
+                    **(
+                        public_brief(app.state.db, config, e)
+                        or brief_notice(app.state.db, config, e)
+                    ),
+                    "revision": revision(e.model_dump()),
+                    "manualConfirmation": confirmed(e, confirmations),
+                }
+                for e in app.state.planning.entries(include_undated=True)
             ],
             "asOf": stamp(),
         }
+
+    def prepare_post(uid, choice):
+        confirmations = app.state.db.get_setting("event-confirmations", {})
+        return publication(
+            config,
+            app.state.db,
+            [
+                annotate(e, confirmations)
+                for e in app.state.planning.entries(include_undated=True)
+            ],
+            choice,
+            now(),
+            library(app.state.db, uid)["published"],
+        )
+
+    @app.post("/api/me/publication")
+    def channel_publication(value: Publication, request: Request):
+        return prepare_post(user(request)["id"], value)
+
+    @app.post("/api/me/publication/selection")
+    def publication_selection(value: Options, request: Request):
+        return prepare_post(user(request)["id"], value)
+
+    @app.get("/api/me/publication")
+    def publication_library(request: Request):
+        return library(app.state.db, user(request)["id"])
+
+    @app.post("/api/me/publication/templates")
+    def save_template(value: Template, request: Request):
+        return mutate(app.state.db, user(request)["id"], template=value)
+
+    @app.delete("/api/me/publication/templates/{template_id}")
+    def delete_template(template_id: str, request: Request):
+        return mutate(app.state.db, user(request)["id"], remove=template_id)
+
+    @app.post("/api/me/publication/history")
+    def post_history(value: Record, request: Request):
+        uid = user(request)["id"]
+        result = prepare_post(uid, value.choice)
+        if result["signature"] != value.signature:
+            raise HTTPException(
+                409, "Карточки изменились. Сформируйте публикацию заново."
+            )
+        return mutate(
+            app.state.db,
+            uid,
+            record={**value.model_dump(mode="json"), "parts": result["parts"]},
+        )
 
     @app.get("/api/events/{event_id}/history")
     def history(event_id: str, request: Request):
@@ -331,6 +468,41 @@ def create_service(config=None):
                 ]
             }
 
+    @app.put("/api/events/{event_id}/confirmation")
+    def confirm_event(event_id: str, value: Confirmation, request: Request):
+        actor = editor(request)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn, 20261211)
+            entry = next(
+                (
+                    e
+                    for e in app.state.planning.entries(include_undated=True)
+                    if e.id == event_id
+                ),
+                None,
+            )
+            if entry is None:
+                raise HTTPException(404, "Мероприятие не найдено")
+            if revision(entry.model_dump()) != value.revision:
+                raise HTTPException(409, "Карточка изменилась. Обновите данные.")
+            records = app.state.db.get_setting("event-confirmations", {})
+            if value.confirmed:
+                records[event_id] = dict(
+                    fingerprint=fingerprint(entry),
+                    userId=actor["id"],
+                    name=actor["name"],
+                    at=stamp(),
+                )
+            else:
+                records.pop(event_id, None)
+            app.state.db.setting("event-confirmations", records)
+            app.state.identity.audit(
+                actor["id"],
+                "event.confirm" if value.confirmed else "event.unconfirm",
+                event_id,
+            )
+            return {"ok": True}
+
     @app.put("/api/events/{event_id}/review")
     def review(event_id: str, value: Review, request: Request):
         actor = editor(request)
@@ -344,7 +516,10 @@ def create_service(config=None):
             if not row:
                 raise HTTPException(404, "Мероприятие не найдено")
             original = Entry.model_validate_json(row["payload"])
-            if revision(original.model_dump()) != value.revision:
+            projected = apply_decision(
+                original, decisions_for(app.state.db, config.catalog_year).get(event_id)
+            )
+            if revision(projected.model_dump()) != value.revision:
                 raise HTTPException(409, "Карточка изменилась. Обновите данные.")
             if not original.sourceOfficial:
                 raise HTTPException(
@@ -401,16 +576,53 @@ def create_service(config=None):
     def plan(event_id: str, value: PlanInput, request: Request):
         return app.state.planning.put(user(request)["id"], event_id, value)
 
+    @app.get("/api/me/google")
+    def google_status(request: Request):
+        return app.state.google.status(user(request)["id"])
+
+    @app.post("/api/me/google/connect")
+    def google_connect(value: GoogleOptions, request: Request):
+        return app.state.google.start(user(request), value.mode, value.target)
+
+    @app.get("/api/me/google/callback")
+    def google_callback(
+        request: Request, state: str = "", code: str = "", error: str = ""
+    ):
+        actor = user(request)
+        app.state.google.callback(actor, state, code, denied=bool(error))
+        return RedirectResponse(
+            "/?google=" + ("denied" if error else "connected"), status_code=303
+        )
+
+    @app.delete("/api/me/google")
+    def google_disconnect(request: Request):
+        app.state.google.disconnect(user(request)["id"])
+        return {"ok": True}
+
+    @app.post("/api/me/overview/draft")
+    def overview_draft(request: Request):
+        actor = user(request)
+        return generate_draft(
+            config, app.state.overview.preview(actor["id"]), app.state.db
+        )
+
+    def overview_response(preview):
+        return {
+            **draft_view(config, preview, app.state.db),
+            "discovery": app.state.db.get_setting(job_key(config.catalog_year)),
+            "aiAvailable": config.model_enabled,
+        }
+
     @app.get("/api/me/overview")
     def overview(request: Request):
-        return app.state.overview.preview(user(request)["id"])
+        return overview_response(app.state.overview.preview(user(request)["id"]))
 
     @app.put("/api/me/overview/preferences")
     def overview_preferences(value: OverviewPreferences, request: Request):
         actor = user(request)
         result = app.state.overview.save(actor["id"], value)
         app.state.identity.audit(actor["id"], "overview.preferences", actor["id"])
-        return result
+        return overview_response(result)
 
     def remove_feed(user_id, mode):
         with app.state.db.connect() as conn:
@@ -471,6 +683,41 @@ def create_service(config=None):
             body, media_type="text/calendar; charset=utf-8", headers={"ETag": etag}
         )
 
+    @app.post("/api/me/collection")
+    def collect_all(request: Request):
+        actor = user(request)
+        with app.state.db.connect() as conn:
+            app.state.db.lock(conn, 20261211)
+            if app.state.db.get_setting("manual-collection-until", "") > stamp():
+                raise HTTPException(
+                    429,
+                    "Обновление уже запрошено. Повторный запуск доступен через 5 минут",
+                )
+            count = queue_discovery(app.state.db, config.catalog_year)
+            for source in app.state.db.rows("sources"):
+                if source.get("enabled", True) and source.get("status") not in (
+                    "collecting",
+                    "queued",
+                ):
+                    app.state.db.put(
+                        "sources",
+                        source["id"],
+                        {**source, "status": "queued", "nextRun": stamp()},
+                    )
+                    count += 1
+            if count:
+                app.state.db.setting(
+                    "manual-collection-until",
+                    (now() + timedelta(minutes=5)).isoformat(),
+                )
+                app.state.identity.audit(actor["id"], "collection.manual", str(count))
+        return {
+            "queued": count,
+            "message": "Сбор поставлен в очередь"
+            if count
+            else "Нет свободных включённых источников: сбор уже идёт или источники не подключены",
+        }
+
     @app.get("/api/sources")
     def sources(request: Request):
         editor(request)
@@ -479,6 +726,15 @@ def create_service(config=None):
     @app.post("/api/sources", status_code=201)
     def source_create(value: SourceInput, request: Request):
         actor = admin(request)
+        if value.eventZone:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+            try:
+                ZoneInfo(value.eventZone)
+            except (ValueError, ZoneInfoNotFoundError):
+                raise HTTPException(
+                    422, "Укажите часовой пояс IANA, например Europe/Madrid"
+                )
         if not value.official:
             raise HTTPException(422, "Подтвердите первоисточник организатора")
         try:
@@ -649,6 +905,11 @@ def create_service(config=None):
             raise HTTPException(409, "Нельзя отключить собственный аккаунт")
         with app.state.db.connect() as conn:
             app.state.db.lock(conn)
+            app.state.db.lock(conn, 20261221)
+            conn.execute(
+                "DELETE FROM settings WHERE key IN (?,?)",
+                ("google:" + user_id, "google-oauth:" + user_id),
+            )
             conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
             conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
             conn.execute("DELETE FROM devices WHERE user_id=?", (user_id,))
@@ -690,7 +951,11 @@ def create_service(config=None):
     @app.get("/api/admin/status")
     def status(request: Request):
         admin(request)
+        from .model_client import model_usage
+
         return {
+            "modelProvider": config.model_provider,
+            "modelUsage": model_usage(app.state.db, config),
             "worker": app.state.db.get_setting("worker", {}),
             "models": MODEL_CANDIDATES,
             "modelEnabled": config.model_enabled,

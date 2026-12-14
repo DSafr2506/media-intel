@@ -4,13 +4,59 @@ import {
   CITY_LABELS,
   TOPICS,
   entryWhen,
+  cityLabel,
   EVENT_TYPES,
 } from "../domain/local-events";
 import { ApiError, request, setCsrf } from "./api";
+import { Publication, type Periods } from "./Publication";
 import { Overview } from "./Overview";
 import { Connections } from "./Connections";
+import { EntryHistory } from "./EntryHistory";
+import { Comparison } from "./Comparison";
 import { Administration } from "./Administration";
 import "./product.css";
+
+import { discoveryReasons } from "./verificationReport";
+
+const factLabels: Record<string, string> = {
+  title: "Название", eventDate: "Даты проведения", start: "Начало", end: "Окончание",
+  timezone: "Часовой пояс", organizer: "Организатор", country: "Страна", city: "Город",
+  venue: "Площадка", address: "Адрес", format: "Формат", price: "Стоимость",
+  tier: "Тариф", currency: "Валюта", registration: "Регистрация",
+  registrationDeadline: "Регистрация до", status: "Статус",
+};
+
+function ExtractionDetails({ entry }: { entry: LocalEntry }) {
+  const result = entry.extraction;
+  if (!result) return null;
+  const states: Record<string, string> = {
+    unavailable: "Снимок недоступен",
+    queued: "Ожидает обработки моделью",
+    disabled: "Обработка моделью отключена",
+    deferred: "Разбор моделью отложен до следующего сбора",
+    error: "Не удалось получить корректный ответ модели",
+    no_evidence: "Недостаточно подтверждающих фрагментов",
+    review: "Требуется проверка",
+  };
+  return (
+    <details>
+      <summary>Сведения для проверки · {result.facts.length}</summary>
+      <p className="small muted">{states[result.status]}. Эти сведения не меняют карточку и календарь.</p>
+      {result.facts.map((fact, i) => (
+        <div key={i} style={{ overflowWrap: "anywhere" }}>
+          <strong>{factLabels[fact.field] ?? fact.field}</strong> · {fact.value}
+          <div className="small muted">
+            {fact.method === "json_ld" ? "JSON-LD" : fact.method === "adapter" ? "Шаблон организатора" : fact.method === "pattern" ? "Дата из текста" : "ИИ"}
+            {fact.page && entry.announcement?.document?.kind === "pdf" ? " · стр. " + fact.page : ""}
+            {fact.path && fact.method === "json_ld" ? " · " + fact.path : ""}
+          </div>
+          {fact.quote !== fact.value && <p>«{fact.quote}»</p>}
+        </div>
+      ))}
+      {result.rejected > 0 && <p>Отклонено фрагментов · {result.rejected}</p>}
+    </details>
+  );
+}
 
 export interface User {
   id: string;
@@ -41,7 +87,7 @@ export interface State {
     results: { id: string; status: string; overlap: boolean }[];
   } | null;
 }
-export type LiveEntry = LocalEntry & { revision: string };
+export type LiveEntry = LocalEntry & { revision: string; manualConfirmation?: { name: string; at: string } | null; aiDescription?: string; aiDescriptionModel?: string; aiQuestion?: string; aiQuote?: string; aiStatus?: "disabled" | "no_source" | "rejected" | "pending" | "retry"; aiRetryAt?: string };
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Не удалось выполнить действие";
 
@@ -224,7 +270,13 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
 function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [view, setView] = useState<
     "conference" | "local" | "plan" | "settings" | "overview"
-  >("conference");
+  >(
+    new URLSearchParams(window.location.search).has("google")
+      ? "settings"
+      : "conference",
+  );
+  const [periods, setPeriods] = useState<Periods>();
+  const [publishing, setPublishing] = useState(false);
   const [entries, setEntries] = useState<LiveEntry[]>([]),
     [state, setState] = useState<State | null>(null);
   const [query, setQuery] = useState(""),
@@ -239,10 +291,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   async function refresh() {
     try {
       const [catalog, personal] = await Promise.all([
-        request<{ entries: LiveEntry[] }>("events"),
+        request<{ entries: LiveEntry[]; publicationPeriods: Periods }>("events"),
         request<State>("me/state"),
       ]);
       setEntries(catalog.entries);
+      setPeriods(catalog.publicationPeriods);
       setState(personal);
       setUpdated(new Date().toLocaleTimeString("ru-RU"));
       setError("");
@@ -285,7 +338,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           : entry.service === view) &&
         (city === "all" || city === entry.city) &&
         (!topic || entry.topics.includes(topic)) &&
-        (!onlyVerified || entry.verificationStatus === "verified") &&
+        (!onlyVerified || entry.verificationStatus === "verified" || !!entry.manualConfirmation) &&
         (!query ||
           `${entry.title} ${entry.description ?? ""} ${entry.address}`
             .toLocaleLowerCase()
@@ -378,8 +431,13 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                     : "События по вашим направлениям. Статус проверки виден в каждой карточке."}
             </p>
           </div>
-          <div className="small muted">
-            {updated && `Обновлено в ${updated}`}
+          <div className="publication-actions">
+            {["conference", "local", "overview"].includes(view) && (
+              <button className="btn primary" disabled={!periods} onClick={() => setPublishing(true)}>
+                Создать публикацию
+              </button>
+            )}
+            <span className="small muted">{updated && `Обновлено в ${updated}`}</span>
           </div>
         </header>
         {error && (
@@ -502,7 +560,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                           ? new Date(entry.start).toLocaleDateString("ru-RU", {
                               day: "numeric",
                               month: "short",
-                              timeZone: "Europe/Moscow",
+                              timeZone: entry.eventZone || "Europe/Moscow",
                             })
                           : "Дата уточняется"}
                       </div>
@@ -527,13 +585,19 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                       <span
                         className={`product-verification ${entry.verificationStatus === "verified" ? "verified" : ""}`}
                       >
-                        {entry.verificationStatus === "verified"
+                        {entry.manualConfirmation && entry.verificationStatus !== "cancelled"
+                          ? "Подтверждено вручную"
+                          : entry.verificationStatus === "verified"
                           ? "Проверено"
+                          : entry.verificationStatus === "disputed"
+                            ? "Есть расхождения"
                           : entry.verificationStatus === "cancelled"
                             ? "Отменено"
                             : entry.verificationStatus === "stale"
                               ? "Нужна перепроверка"
-                              : "Требует проверки"}
+                              : entry.editionId && !entry.start && !entry.registryDate && entry.status === "pending"
+                                ? "Ожидаем анонс"
+                                : "Требует проверки"}
                       </span>
                     </button>
                   );
@@ -543,9 +607,14 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           </>
         )}
       </main>
+      {publishing && periods && (
+        <Publication entries={entries} periods={periods} initial={view === "local" ? "local" : "conference"}
+          close={() => setPublishing(false)} />
+      )}
       {selected && (
         <EventDialog
-          entry={selected}
+          canConfirm={user.role === "admin" || user.role === "editor"}
+          entry={entries.find(e => e.id === selected.id) ?? selected}
           plan={state?.plans.find((p) => p.event_id === selected.id)}
           teamNotes={
             state?.teamNotes.filter((n) => n.event_id === selected.id) ?? []
@@ -573,8 +642,8 @@ function Calendar({
     number = month.getMonth();
   const offset = (new Date(year, number, 1).getDay() + 6) % 7;
   const length = new Date(year, number + 1, 0).getDate();
-  const dateKey = (date: Date) =>
-    new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" }).format(
+  const dateKey = (date: Date, zone?: string) =>
+    new Intl.DateTimeFormat("sv-SE", { timeZone: zone || "Europe/Moscow" }).format(
       date,
     );
   return (
@@ -614,8 +683,8 @@ function Calendar({
             (entry) =>
               entry.start &&
               entry.end &&
-              dateKey(new Date(entry.start)) <= key &&
-              dateKey(new Date(Date.parse(entry.end) - 1)) >= key,
+              dateKey(new Date(entry.start), entry.eventZone) <= key &&
+              dateKey(new Date(Date.parse(entry.end) - 1), entry.eventZone) >= key,
           );
           return (
             <div className="product-calendar-day" key={key}>
@@ -638,6 +707,7 @@ function Calendar({
 }
 
 function EventDialog({
+  canConfirm,
   entry,
   plan,
   teamNotes,
@@ -645,6 +715,7 @@ function EventDialog({
   refresh,
 }: {
   entry: LiveEntry;
+  canConfirm: boolean;
   plan?: Plan;
   teamNotes: State["teamNotes"];
   close: () => void;
@@ -712,13 +783,99 @@ function EventDialog({
       </div>
       <h2 id="event-title">{entry.title}</h2>
       <p>{entryWhen(entry)}</p>
-      <p>{entry.address || "Место уточняется"}</p>
+      <p>{[entry.country, cityLabel(entry), entry.address].filter(Boolean).join(" · ")}</p>
+      {entry.organizer && <p>Организатор · {entry.organizer}</p>}
+      {entry.attendanceMode && <p>Участие · {({offline: "Очно", online: "Онлайн", hybrid: "Очно и онлайн"})[entry.attendanceMode]}</p>}
       <p className="notice">
         {entry.verificationReason || "Требуется проверка"}
         {entry.checkedAt &&
           ` · ${new Date(entry.checkedAt).toLocaleString("ru-RU")}`}
       </p>
-      {entry.description && <p>{entry.description}</p>}
+      {entry.verificationIssues && entry.verificationIssues.length > 1 &&
+        ["pending", "disputed"].includes(entry.verificationStatus || "") && (
+        <details>
+          <summary>Причины проверки · {entry.verificationIssues.length}</summary>
+          <ul>{entry.verificationIssues.map(issue => <li key={issue}>{issue}</li>)}</ul>
+        </details>
+      )}
+      {entry.manualConfirmation && <p className="notice">Подтверждено вручную · {entry.manualConfirmation.name} · {new Date(entry.manualConfirmation.at).toLocaleString("ru-RU")}</p>}
+      {canConfirm && <button className="btn" disabled={busy} onClick={async () => {
+        setBusy(true); setError("");
+        try {
+          await request("events/" + encodeURIComponent(entry.id) + "/confirmation", {revision: entry.revision, confirmed: !entry.manualConfirmation}, "PUT");
+          await refresh();
+        } catch (e) { setError(message(e)); } finally { setBusy(false); }
+      }}>{entry.manualConfirmation ? "Снять ручное подтверждение" : "Подтвердить вручную"}</button>}
+      {entry.resolution && (
+        <details>
+          <summary>{entry.resolution.state === "resolved" ? "Как уточнили даты" : "Сравнить страницы"}</summary>
+          <Comparison report={entry.resolution} />
+        </details>
+      )}
+      {entry.announcement && (
+        <details>
+          <summary>Поиск анонса · {new Date(entry.announcement.checkedAt).toLocaleDateString("ru-RU")}</summary>
+          {entry.announcement.url && safe(entry.announcement.url) ? (
+            <p><a href={entry.announcement.url} target="_blank" rel="noreferrer">
+              Найдена страница для проверки
+            </a></p>
+          ) : (
+            <p>{discoveryReasons[entry.announcement.reason] ??
+              (entry.announcement.reason.startsWith("http_")
+                ? "Сайт вернул HTTP " + entry.announcement.reason.slice(5)
+                : "Выпуск пока не найден")}</p>
+          )}
+          {entry.announcement.budget && (
+            <p>Проверено ссылок · {entry.announcement.attempted ?? 0} из {entry.announcement.budget}
+              {entry.announcement.depthLimit && " · Глубина до " + entry.announcement.depthLimit}
+            </p>
+          )}
+          {entry.announcement.document && (
+            <p className="small muted">
+              Снимок · {entry.announcement.document.kind === "pdf" ? "PDF" :
+                entry.announcement.document.renderedId ? "Страница с JavaScript" : "HTML"}
+              {" · "}{new Date(entry.announcement.document.observedAt).toLocaleString("ru-RU")}
+              {entry.announcement.document.changed === true && " · Содержимое изменилось"}
+              {entry.announcement.document.changed === false && " · Без изменений"}
+            </p>
+          )}
+          {!entry.announcement.document && entry.announcement.lastDocument && (
+            <p>Последний успешный сбор · {new Date(entry.announcement.lastDocument.observedAt).toLocaleDateString("ru-RU")}</p>
+          )}
+          {entry.announcement.reviewDomains?.length ? (
+            <p>Домены для проверки · {entry.announcement.reviewDomains.join(", ")}</p>
+          ) : null}
+          {entry.announcement.search === "limit" && <p>Лимит внешнего поиска исчерпан</p>}
+          {entry.announcement.search === "error" && <p>Внешний поиск недоступен</p>}
+        </details>
+      )}
+      <ExtractionDetails entry={entry} />
+      <EntryHistory key={entry.revision} id={entry.id} />
+      {entry.aiStatus && (
+        <p className="small muted" role="status">
+          {({
+            disabled: "ИИ отключён. В карточке доступны сведения организатора.",
+            no_source: "В проверенном анонсе не хватает сведений для краткой справки.",
+            rejected: "Справка не прошла проверку по источнику. Показываем только данные карточки.",
+            pending: "Готовим справку по анонсу организатора.",
+            retry: "Справка пока недоступна. Сервис повторит запрос автоматически.",
+          })[entry.aiStatus]}
+          {entry.aiRetryAt && ` Следующая попытка после ${new Date(entry.aiRetryAt).toLocaleString("ru-RU")}.`}
+        </p>
+      )}
+      {entry.aiDescription && (
+        <section className="notice">
+          <strong>Кратко о мероприятии</strong>
+          <p>{entry.aiDescription}</p>
+          {entry.aiQuestion && <p><strong>Обсудить в команде</strong> · {entry.aiQuestion}</p>}
+          <details>
+            <summary>На чём основана справка</summary>
+            {entry.aiQuote && <blockquote>{entry.aiQuote}</blockquote>}
+            <p className="small muted">Модель · {entry.aiDescriptionModel}</p>
+          </details>
+        </section>
+      )}
+      {entry.description && <details><summary>Описание из первоисточника</summary><p>{entry.description}</p></details>}
       <div className="row">
         {safe(entry.sourceUrl) && (
           <a

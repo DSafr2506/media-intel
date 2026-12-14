@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { LiveEntry, User } from "./Product";
+import { verificationReport } from "./verificationReport";
+import { Comparison } from "./Comparison";
 import { request } from "./api";
 import { TOPICS, EVENT_TYPES } from "../domain/local-events";
 
@@ -7,12 +9,26 @@ interface Source {
   id: string;
   url: string;
   status: string;
+  lastSuccess?: string;
+  nextRun?: string;
   count?: number;
   error?: string;
   enabled: boolean;
 }
 interface Member extends User {
   active: number;
+}
+interface ModelStatus {
+  modelEnabled: boolean;
+  modelName: string;
+  modelUsage: {
+    month: string;
+    requests: number;
+    requestLimit: number;
+    inputTokens: number;
+    outputTokens: number;
+    unreportedUsage: number;
+  };
 }
 
 export function Administration({
@@ -30,10 +46,13 @@ export function Administration({
     [link, setLink] = useState(""),
     [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<LiveEntry | null>(null);
+  const [model, setModel] = useState<ModelStatus | null>(null);
   async function load() {
     setSources((await request<{ sources: Source[] }>("sources")).sources);
-    if (user.role === "admin")
+    if (user.role === "admin") {
       setUsers((await request<{ users: Member[] }>("admin/users")).users);
+      setModel(await request<ModelStatus>("admin/status"));
+    }
   }
   useEffect(() => {
     void load().catch((e) => setError(e.message));
@@ -62,11 +81,17 @@ export function Administration({
         eventType: values.eventType,
         topics: values.topic ? [values.topic] : [],
         official: true,
+        organizer: String(values.organizer || "").trim(),
+        eventCity: String(values.eventCity || "").trim(),
+        eventCountry: String(values.eventCountry || "").trim(),
+        eventZone: String(values.eventZone || "").trim(),
         discover: values.discover === "on",
       });
       form.reset();
     });
   }
+  const report = verificationReport(entries);
+  const disputed = entries.filter(e => e.verificationStatus === "disputed" && e.editionId);
   const statuses: Record<string, string> = {
     queued: "В очереди",
     collecting: "Обрабатывается",
@@ -78,6 +103,53 @@ export function Administration({
   return (
     <div className="product-settings">
       <h2>Управление каталогом</h2>
+      {report.total > 0 && (
+        <section className="product-panel" aria-label="Результаты проверки">
+          <h3>Подтверждено выпусков · {report.verified} из {report.total}</h3>
+          <p className="small muted">Каждый выпуск учтён один раз по основной причине. Раскройте группу, чтобы увидеть названия.</p>
+          {report.groups.map(([reason, group]) => (
+            <details key={reason}>
+              <summary>{reason} · {group.length}</summary>
+              <ul>
+                {group.map(row => (
+                  <li key={row.editionId}>
+                    {row.title}
+                    {row.announcement?.reviewDomains?.length ? " · " + row.announcement.reviewDomains.join(", ") : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </section>
+      )}
+      {disputed.length > 0 && (
+        <section className="product-panel" aria-label="Расхождения">
+          <h3>Расхождения · {disputed.length}</h3>
+          <p className="small muted">Сверьте анонсы перед подтверждением. При следующем сборе сервис повторит проверку.</p>
+          {disputed.map(entry => (
+            <details key={entry.id}>
+              <summary>{entry.title}</summary>
+              {entry.resolution ? <Comparison report={entry.resolution} /> :
+                <p>{entry.verificationReason} · Ожидается повторная проверка</p>}
+            </details>
+          ))}
+        </section>
+      )}
+      {model && (
+        <section className="product-panel">
+          <h3>Обработка через ИИ</h3>
+          <p>{model.modelEnabled ? model.modelName : "ИИ отключён"}</p>
+          <p>
+            Запросы за {model.modelUsage.month} (UTC): {model.modelUsage.requests}
+            {" / "}{model.modelUsage.requestLimit}. Входные токены: {model.modelUsage.inputTokens.toLocaleString("ru-RU")},
+            {" "}выходные: {model.modelUsage.outputTokens.toLocaleString("ru-RU")}.
+          </p>
+          {model.modelUsage.unreportedUsage > 0 && (
+            <p className="muted">Попыток без подтверждённого расхода токенов: {model.modelUsage.unreportedUsage}. Итоговую стоимость проверяйте у провайдера.</p>
+          )}
+          <p className="small muted">Лимит общий для команды и включает неудачные попытки. Параметры подключения задаются на сервере.</p>
+        </section>
+      )}
       {error && (
         <p className="notice error" role="alert">
           {error}
@@ -95,6 +167,22 @@ export function Administration({
             </a>
             <p>
               {statuses[source.status] ?? source.status}
+              {source.lastSuccess && (
+                <>
+                  {" "}
+                  · Последний сбор:{" "}
+                  {new Date(source.lastSuccess).toLocaleString("ru-RU")}
+                </>
+              )}
+              {source.enabled &&
+                source.status !== "collecting" &&
+                source.nextRun && (
+                  <>
+                    {" "}
+                    · Следующий запуск:{" "}
+                    {new Date(source.nextRun).toLocaleString("ru-RU")}
+                  </>
+                )}
               {source.count !== undefined
                 ? ` · ${source.count} мероприятий`
                 : ""}
@@ -156,6 +244,15 @@ export function Administration({
                 </select>
               </label>
             </div>
+            <details>
+              <summary>Проверка конференций</summary>
+              <label>Организатор по данным сайта<input name="organizer" maxLength={300} /></label>
+              <div className="grid-2">
+                <label>Город<input name="eventCity" maxLength={120} /></label>
+                <label>Страна<input name="eventCountry" maxLength={120} /></label>
+              </div>
+              <label>Часовой пояс IANA<input name="eventZone" placeholder="Europe/Moscow" maxLength={80} /></label>
+            </details>
             <label>
               Направление
               <select name="topic">

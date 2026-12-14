@@ -117,3 +117,8 @@ def test_title_change_preserves_identity_on_single_event_page():
     obj['name'] = 'Новое название'
     new = extract('<script type="application/ld+json">'+json.dumps(obj)+'</script>', src, NOW)[0]
     assert old.id == new.id
+
+
+def test_public_fetch_prefers_ipv4_when_ipv6_has_no_local_route(monkeypatch):
+    monkeypatch.setattr('socket.getaddrinfo',lambda *args,**kwargs:[(10,1,6,'',('2a02:6b8::339',443,0,0)),(2,1,6,'',('87.250.250.108',443))])
+    assert public_host('https://yandex.cloud/ru/events')[1]=='87.250.250.108'

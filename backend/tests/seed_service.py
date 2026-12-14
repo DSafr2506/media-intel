@@ -1,6 +1,6 @@
 """Only for the isolated browser test database, never a production bootstrap."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from backend.service.config import Config
 from backend.service.storage import Storage
 from backend.service.cli import migrate
@@ -28,6 +28,7 @@ def main():
         start = (current_time() + timedelta(days=1)).replace(
             hour=10, minute=0, second=0, microsecond=0
         )
+        start = max(start, datetime(config.catalog_year, 1, 2, 10, tzinfo=timezone.utc))
         event = Entry(
             id="browser-event",
             title="ТЕСТ · Встреча по ИИ",

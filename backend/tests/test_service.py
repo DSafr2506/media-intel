@@ -34,7 +34,10 @@ def service(request, tmp_path):
     migrate(db)
     migrate(db)
     config = Config(
-        environment="test", database_url=url, public_url="http://testserver"
+        environment="test",
+        database_url=url,
+        public_url="http://testserver",
+        catalog_year=datetime.now(timezone.utc).year,
     )
     identity = Identity(db, config)
     admin_id = identity.create_admin("admin@example.org", PASSWORD, "Admin")
@@ -405,3 +408,91 @@ def test_overview_live_catalog_preferences_and_independent_feeds(service):
     assert client.get(plan).status_code == 200
     client.cookies.clear()
     assert client.get("/api/me/overview").status_code == 401
+
+
+def test_ai_draft_requires_auth_csrf_and_enabled_runtime(service):
+    client, *_ = service
+    assert client.post("/api/me/overview/draft", json={}).status_code == 503
+    client.headers.pop("X-CSRF-Token")
+    assert client.post("/api/me/overview/draft", json={}).status_code == 403
+    client.cookies.clear()
+    assert client.post("/api/me/overview/draft", json={}).status_code == 401
+
+
+def test_manual_collection_queues_enabled_sources_once(service):
+    client, db, *_ = service
+    for id, status, enabled in [
+        ("one", "ok", True),
+        ("busy", "collecting", True),
+        ("off", "ok", False),
+    ]:
+        db.put(
+            "sources",
+            id,
+            {
+                "id": id,
+                "url": "https://example.org/" + id,
+                "status": status,
+                "enabled": enabled,
+                "nextRun": "2099-01-01",
+            },
+        )
+    response = client.post("/api/me/collection", json={})
+    assert response.status_code == 200 and response.json()["queued"] == 1
+    rows = {s["id"]: s for s in db.rows("sources")}
+    assert rows["one"]["status"] == "queued"
+    assert rows["busy"]["status"] == "collecting" and rows["off"]["status"] == "ok"
+    assert client.post("/api/me/collection", json={}).status_code == 429
+
+
+def test_registry_preserves_plan_and_pending_card(service):
+    from backend.app.registry import load_registry, registry_entry
+    from backend.service.registry import seed_registry, discovery_inputs
+    from backend.service.planning import Planning, PlanInput
+
+    client, db, identity, admin_id, config = service
+    source = load_registry()
+    source["editions"] = source["editions"][:1]
+    entry = registry_entry(source["editions"][0])
+    db.put("entries", entry.id, entry.model_dump())
+    planning = Planning(db, identity)
+    before = planning.put(admin_id, entry.id, PlanInput(decision="going", note="private"))
+    assert seed_registry(db, source)["created"] == 0
+    assert seed_registry(db, source)["created"] == 0
+    seed, = discovery_inputs(db, 2027)
+    assert seed.event_id == entry.id
+    assert "private" not in seed.model_dump_json()
+    assert planning.state(admin_id)["plans"] == before["plans"]
+    assert planning.calendar_entries(admin_id) == []
+
+
+def test_manual_refresh_includes_registry_and_returns_discovery(service, monkeypatch):
+    import threading
+    from backend.app.registry import load_registry
+    from backend.service.registry import seed_registry
+    from backend.service.discovery_jobs import run_due
+
+    client, db, _, _, config = service
+    source = load_registry()
+    source["editions"] = source["editions"][:1]
+    raw = source["editions"][0]
+    raw["year"] = config.catalog_year
+    seed_registry(db, source)
+    monkeypatch.setattr(
+        "backend.service.discovery_jobs.discover",
+        lambda seed, *args: {
+            "editionId": seed.edition_id,
+            "url": seed.website,
+            "reason": "title_year",
+            "status": "candidate",
+        },
+    )
+    assert client.post("/api/me/collection", json={}).json()["queued"] == 1
+    assert client.post("/api/me/collection", json={}).status_code == 429
+    run_due(db, config, threading.Event())
+    job = client.get("/api/me/overview").json()["discovery"]
+    assert job["completed"] == job["found"] == 1
+    entries = client.get("/api/events").json()["entries"]
+    card = next(e for e in entries if e.get("editionId"))
+    assert card["announcement"]["url"] == raw["website"]
+    assert card["verificationStatus"] == "pending"

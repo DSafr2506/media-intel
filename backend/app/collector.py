@@ -5,6 +5,7 @@ import ipaddress
 import json
 import socket
 import ssl
+import time
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -14,7 +15,7 @@ from typing import Literal
 from .catalog import Entry, MSK, parse_time
 
 USER_AGENT = 'MediaIntel/0.1 (internal event organizer)'
-MAX_BYTES = 2_000_000
+MAX_BYTES = 5_000_000
 
 
 class SourceSpec(BaseModel):
@@ -32,7 +33,7 @@ def public_host(url):
     addresses = {info[4][0] for info in socket.getaddrinfo(p.hostname, 443, type=socket.SOCK_STREAM)}
     if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
         raise ValueError('Локальные и служебные адреса недопустимы')
-    return p, sorted(addresses)[0]
+    return p, sorted(addresses, key=lambda a: (ipaddress.ip_address(a).version, a))[0]
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
@@ -45,11 +46,44 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
-def fetch_page(url, redirects=0):
+class SourceHTTPError(ValueError):
+    def __init__(self, response):
+        super().__init__(f'Источник вернул HTTP {response.status}')
+        self.status = response.status
+        self.retry_after = response.getheader('Retry-After')
+
+
+def fetch_bytes(url, redirects=0, *, guard=None, timeout=15):
+    """Retry a transient failure once. Never retry access denials or TLS errors."""
+    for attempt in range(2):
+        try:
+            return _download(url, redirects, guard, timeout)
+        except SourceHTTPError as exc:
+            if attempt or exc.status not in (408, 429, 500, 502, 503, 504):
+                raise
+            delay = exc.retry_after or '1'
+            if not delay.isdigit() or int(delay) > 5:
+                raise
+            time.sleep(max(1, int(delay)))
+        except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+            if attempt:
+                raise
+            time.sleep(1)
+
+
+def fetch_page(url, redirects=0, *, guard=None):
+    data, final = fetch_bytes(url, redirects, guard=guard)
+    return data.decode('utf-8', errors='replace'), final
+
+
+def _download(url, redirects, guard, timeout):
+    if guard:
+        guard(url)
     if redirects > 4:
         raise ValueError('Слишком много перенаправлений')
     parsed, ip = public_host(url)
     conn = PinnedHTTPS(parsed.hostname, ip)
+    conn.timeout = timeout
     try:
         path = parsed.path or '/'
         if parsed.query:
@@ -58,13 +92,13 @@ def fetch_page(url, redirects=0):
         response = conn.getresponse()
         if response.status in (301, 302, 303, 307, 308):
             target = urljoin(url, response.getheader('Location', ''))
-            return fetch_page(target, redirects + 1)
+            return _download(target, redirects + 1, guard, timeout)
         if response.status != 200:
-            raise ValueError(f'Источник вернул HTTP {response.status}')
+            raise SourceHTTPError(response)
         payload = response.read(MAX_BYTES + 1)
         if len(payload) > MAX_BYTES:
-            raise ValueError('Страница больше 2 МБ')
-        return payload.decode('utf-8', errors='replace'), url
+            raise ValueError('Страница больше 5 МБ')
+        return payload, url
     finally:
         conn.close()
 
@@ -164,7 +198,7 @@ def extract(html, source, checked_at):
             cancelled = status_raw.endswith('/EventCancelled')
             explicit_active = status_raw.endswith(('/EventScheduled', '/InStock', '/LimitedAvailability'))
             evidence = {'date': str(raw_start or ''), 'location': json.dumps(location, ensure_ascii=False), 'status': status_raw}
-            identity = str(obj.get('@id') or event_url)
+            identity = str(obj.get('@id') or event_url) + '|' + (start[:4] if start else 'undated')
             if sum(1 for x in objects if (x.get('url') or source.url) == event_url) > 1 and not obj.get('@id'):
                 identity += '|' + title
             key = hashlib.sha256((source.url + '|' + identity).encode()).hexdigest()[:24]
@@ -176,6 +210,7 @@ def extract(html, source, checked_at):
                     city=city, cityLabel=city_raw, address=full_address, venue=str(location.get('name', '')),
                     topics=source.topics, start=start, end=end, allDay=all_day, sourceUrl=event_url,
                     registrationUrl=reg, sourceOfficial=source.official, checkedAt=checked_at.isoformat(), evidence=evidence,
+                    description=str(obj.get('description') or '')[:4000],
                     status='cancelled' if cancelled else 'active' if explicit_active else 'pending', price=price))
             except ValueError:
                 continue
