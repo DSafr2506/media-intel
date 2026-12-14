@@ -145,11 +145,74 @@ def test_generic_compatible_api_has_no_qwen_specific_parameters(api, monkeypatch
     complete(db, config)
 
 
+def test_free_router_never_requests_a_paid_route(api, monkeypatch):
+    db, previous = api
+    config = Config(
+        model_enabled=True,
+        model_provider="openai",
+        model_url="https://openrouter.ai/api/v1",
+        model_name="openrouter/free",
+        model_api_key="private-test-key",
+        model_free_only=True,
+    )
+    calls = []
+
+    def post(self, url, **kwargs):
+        calls.append(kwargs["json"])
+        assert url == "https://openrouter.ai/api/v1/chat/completions"
+        assert kwargs["json"]["provider"] == {
+            "require_parameters": True,
+            "max_price": {"prompt": 0, "completion": 0, "request": 0},
+        }
+        assert "models" not in kwargs["json"] and "plugins" not in kwargs["json"]
+        assert kwargs["json"]["reasoning"] == {"enabled": False}
+        return response(url, status=404)  # No compatible free provider available.
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    with pytest.raises(ModelError, match="HTTP 404"):
+        complete(db, config)
+    assert len(calls) == 1 and calls[0]["model"] == "openrouter/free"
+    assert model_usage(db, config)["freeOnly"] is True
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"model_name": "qwen/qwen3.7-plus"},
+        {"model_name": "openrouter/auto"},
+        {"model_url": "https://other.example.org/api/v1"},
+        {"model_url": "https://openrouter.ai/other"},
+        {"model_provider": "local"},
+    ],
+)
+def test_free_only_rejects_paid_models_and_other_endpoints(update):
+    values = dict(
+        model_provider="openai",
+        model_url="https://openrouter.ai/api/v1",
+        model_name="openrouter/free",
+        model_free_only=True,
+    )
+    with pytest.raises(ValidationError):
+        Config(**{**values, **update})
+
+
+def test_free_only_configuration_is_loaded_from_environment(monkeypatch):
+    for key, value in {
+        "MODEL_PROVIDER": "openai",
+        "MODEL_URL": "https://openrouter.ai/api/v1",
+        "MODEL_NAME": "openrouter/free",
+        "MODEL_FREE_ONLY": "true",
+        "MODEL_ENABLED": "false",
+    }.items():
+        monkeypatch.setenv(key, value)
+    assert Config.from_env().model_free_only
+
+
 def test_extraction_and_briefs_share_the_external_client_and_budget(api, monkeypatch):
-    from datetime import datetime, timezone
+    from datetime import datetime, timezone, timedelta
     from backend.app.collector import SourceSpec
     from backend.service.models import ModelGateway
-    from backend.service.drafts import generate_draft
+    from backend.service.drafts import generate_briefs
 
     db, config = api
     at = datetime.now(timezone.utc)
@@ -177,7 +240,14 @@ def test_extraction_and_briefs_share_the_external_client_and_budget(api, monkeyp
             }
         else:
             value = {
-                "events": [{"id": "1", "summary": "Обсудят искусственный интеллект."}]
+                "events": [
+                    {
+                        "id": "1",
+                        "summary": "Обсудят искусственный интеллект.",
+                        "quote": "Обсуждение искусственного интеллекта",
+                        "angle": "practice",
+                    }
+                ]
             }
         return response(
             url,
@@ -190,19 +260,17 @@ def test_extraction_and_briefs_share_the_external_client_and_budget(api, monkeyp
         content, SourceSpec(url="https://example.org/meetup", official=True), at
     )[0]
     assert event.status == "pending"
-    overview = {
-        "conferences": [],
-        "events": [
-            {
-                **event.model_dump(),
-                "description": "Обсуждение искусственного интеллекта",
-                "note": "private-note",
-            }
-        ],
-        "eventStart": "2027-01-01",
-        "asOf": at.isoformat(),
-    }
-    assert generate_draft(config, overview, db)["briefs"][event.id]
+    with pytest.raises(ValueError):
+        generate_briefs(config, [event], db)
+    event = event.model_copy(
+        update={
+            "status": "active",
+            "description": "Обсуждение искусственного интеллекта",
+            "start": at.isoformat(),
+            "end": (at + timedelta(days=2)).isoformat(),
+        }
+    )
+    assert generate_briefs(config, [event], db)[event.id]["text"]
     assert model_usage(db, config)["requests"] == 2
     with pytest.raises(ModelError, match="лимит"):
         ModelGateway(config, db).extract(

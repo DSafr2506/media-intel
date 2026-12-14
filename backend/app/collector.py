@@ -5,6 +5,7 @@ import ipaddress
 import json
 import socket
 import ssl
+import time
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
@@ -45,11 +46,44 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
-def fetch_page(url, redirects=0):
+class SourceHTTPError(ValueError):
+    def __init__(self, response):
+        super().__init__(f'Источник вернул HTTP {response.status}')
+        self.status = response.status
+        self.retry_after = response.getheader('Retry-After')
+
+
+def fetch_bytes(url, redirects=0, *, guard=None, timeout=15):
+    """Retry a transient failure once. Never retry access denials or TLS errors."""
+    for attempt in range(2):
+        try:
+            return _download(url, redirects, guard, timeout)
+        except SourceHTTPError as exc:
+            if attempt or exc.status not in (408, 429, 500, 502, 503, 504):
+                raise
+            delay = exc.retry_after or '1'
+            if not delay.isdigit() or int(delay) > 5:
+                raise
+            time.sleep(max(1, int(delay)))
+        except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+            if attempt:
+                raise
+            time.sleep(1)
+
+
+def fetch_page(url, redirects=0, *, guard=None):
+    data, final = fetch_bytes(url, redirects, guard=guard)
+    return data.decode('utf-8', errors='replace'), final
+
+
+def _download(url, redirects, guard, timeout):
+    if guard:
+        guard(url)
     if redirects > 4:
         raise ValueError('Слишком много перенаправлений')
     parsed, ip = public_host(url)
     conn = PinnedHTTPS(parsed.hostname, ip)
+    conn.timeout = timeout
     try:
         path = parsed.path or '/'
         if parsed.query:
@@ -58,13 +92,13 @@ def fetch_page(url, redirects=0):
         response = conn.getresponse()
         if response.status in (301, 302, 303, 307, 308):
             target = urljoin(url, response.getheader('Location', ''))
-            return fetch_page(target, redirects + 1)
+            return _download(target, redirects + 1, guard, timeout)
         if response.status != 200:
-            raise ValueError(f'Источник вернул HTTP {response.status}')
+            raise SourceHTTPError(response)
         payload = response.read(MAX_BYTES + 1)
         if len(payload) > MAX_BYTES:
             raise ValueError('Страница больше 5 МБ')
-        return payload.decode('utf-8', errors='replace'), url
+        return payload, url
     finally:
         conn.close()
 

@@ -6,8 +6,7 @@ from backend.app.catalog import MSK, parse_time
 def catalog_event(entry, at, year=None):
     if not entry.start or not entry.end:
         return False
-    return (
-        parse_time(entry.start).astimezone(MSK).year
-        == (year if year is not None else at.astimezone(MSK).year)
-        and parse_time(entry.end) > at
-    )
+    start = parse_time(entry.start)
+    return (start.year if entry.eventZone else start.astimezone(MSK).year) == (
+        year if year is not None else at.astimezone(MSK).year
+    ) and parse_time(entry.end) > at

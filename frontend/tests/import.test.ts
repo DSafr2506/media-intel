@@ -19,6 +19,7 @@ describe('импорт реестра', () => {
     const china = [row(1, 'Shanghai AI', { 6: 'Китай', 5: 'Зарубеж' })];
     const r = parseRegistryRows({ header: HEADERS, rows: main, chinaHeader: HEADERS, chinaRows: china });
     expect(r.editions).toHaveLength(1);
+    expect(r.editions[0].duplicateRefs).toEqual([{ sheet: 'Китай', row: 8 }]);
     expect(r.summary.china).toMatchObject({ rows: 1, matched: 1 });
   });
   it('падает при изменённом заголовке и повторе №', () => {

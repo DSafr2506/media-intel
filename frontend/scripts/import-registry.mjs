@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Импорт реестра «Конференции 2027» из XLSX в src/data/registry.json.
 // Запуск: npm run import:registry -- [путь к xlsx]
-// Без пути ищет *.xlsx с «Конференции» в имени в папке data/.
+// По умолчанию берём основной файл и дополнительный выпуск из прежнего реестра.
 // Исходный файл не меняется. В сеть не ходит.
 
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
@@ -14,21 +14,8 @@ import { parseRegistryRows } from './registry-core.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outFile = join(root, 'src/data/registry.json');
 
-function findInput() {
-  const arg = process.argv[2];
-  if (arg) return resolve(arg);
-  const dir = join(root, 'data');
-  if (!existsSync(dir)) return null;
-  const f = readdirSync(dir).find((n) => n.toLowerCase().endsWith('.xlsx') && n.includes('Конференции'));
-  return f ? join(dir, f) : null;
-}
-
-function writeEmpty(reason) {
-  writeFileSync(outFile, JSON.stringify({ loaded: false, reason, editions: [], summary: null, warnings: [] }, null, 2) + '\n');
-  console.error(`Реестр не загружен: ${reason}`);
-  console.error('Демо запустится со сценарными данными и подписью «Снимок не загружен».');
-  process.exitCode = 1;
-}
+const primary = join(root, '../data/conferences-2027-source.xlsx');
+const supplement = join(root, 'data/Конференции_2027_итоговый_реестр.xlsx');
 
 function sheetRows(ws, firstRow) {
   const rows = [];
@@ -41,9 +28,9 @@ function sheetRows(ws, firstRow) {
   return rows;
 }
 
-const input = findInput();
+const input = process.argv[2] ? resolve(process.argv[2]) : primary;
 if (!input || !existsSync(input)) {
-  writeEmpty('файл XLSX не найден');
+  throw new Error('файл XLSX не найден');
 } else {
   try {
     const bytes = readFileSync(input);
@@ -53,14 +40,32 @@ if (!input || !existsSync(input)) {
     const main = wb.getWorksheet('Все конференции');
     if (!main) throw new Error('нет листа «Все конференции»');
     const china = wb.getWorksheet('Китай');
+    const rows = sheetRows(main, 8);
+    let extra;
+    if (input === primary) {
+      const legacy = new ExcelJS.Workbook();
+      const bytes = readFileSync(supplement);
+      await legacy.xlsx.load(bytes);
+      const title = 'HighLoad++ 2027';
+      const row = sheetRows(legacy.getWorksheet('Все конференции'), 8).find(r => r.cells[8] === title);
+      if (!row) throw new Error('не найден дополнительный выпуск HighLoad++');
+      if (!rows.some(r => r.cells[8] === title)) {
+        rows.push(row);
+        extra = { file: supplement.split('/').pop(), snapshotId: createHash('sha256').update(bytes).digest('hex').toUpperCase() };
+      }
+    }
     const result = parseRegistryRows({
       header: sheetRows(main, 7)[0].cells,
-      rows: sheetRows(main, 8),
+      rows,
       chinaHeader: china ? sheetRows(china, 7)[0].cells : null,
       chinaRows: china ? sheetRows(china, 8) : [],
     });
+    if (!result.editions.length || result.summary.china.rows !== result.summary.china.matched)
+      throw new Error('пустой реестр или неоднозначные строки на листе «Китай»');
+    if (extra) Object.assign(result.editions.at(-1).sourceRef, extra);
     const out = { loaded: true, snapshotId: sha, file: input.split('/').pop(), ...result };
-    writeFileSync(outFile, JSON.stringify(out, null, 1) + '\n');
+    writeFileSync(outFile + ".tmp", JSON.stringify(out, null, 1) + '\n');
+    renameSync(outFile + ".tmp", outFile);
     const s = result.summary;
     console.log(`Снимок ${sha.slice(0, 12)}…: ${s.total} записей`);
     console.log(`География: ${JSON.stringify(s.geography)}`);
@@ -71,6 +76,6 @@ if (!input || !existsSync(input)) {
     console.log(`Китай: ${s.china.rows} строк, совпало с основным листом: ${s.china.matched}, добавлено: 0`);
     for (const w of result.warnings) console.warn(`Предупреждение: ${w}`);
   } catch (err) {
-    writeEmpty(`ошибка чтения: ${err.message}`);
+    console.error(err.message); process.exitCode = 1;
   }
 }

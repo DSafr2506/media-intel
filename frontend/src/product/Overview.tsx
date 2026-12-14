@@ -10,9 +10,14 @@ type AutoDraft = {
   asOf?: string;
   model?: string;
   reviewRequired?: boolean;
+  count?: number;
+  summaryCount?: number;
+  start?: string;
+  end?: string;
 };
 type Digest = {
   year: number;
+  discovery?: { state: string; total: number; completed: number; found: number };
   aiAvailable?: boolean;
   aiDraft?: AutoDraft;
   aiWeek?: AutoDraft;
@@ -48,6 +53,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
         const value = await request<Digest>("me/overview");
         if (!alive) return;
         setData(value);
+        if (value.discovery?.state === "done") setCollectionMessage("");
         if (!initialized.current) {
           setDraft(value.preferences);
           initialized.current = true;
@@ -80,6 +86,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
   }
   if (!data || !draft)
     return <div role="status">{error || "Собираем обзор…"}</div>;
+  const parts = data.aiDraft?.parts ?? data.parts;
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.preferences);
   return (
     <div className="product-settings">
@@ -105,7 +112,13 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
         >
           Обновить мероприятия
         </button>
-        {collectionMessage && <p role="status">{collectionMessage}</p>}
+        {collectionMessage ? <p role="status">{collectionMessage}</p> :
+          data.discovery?.total ? (
+            <p role="status">
+              Поиск анонсов · {data.discovery.completed} из {data.discovery.total} выпусков.
+              Страниц для проверки найдено — {data.discovery.found}.
+            </p>
+          ) : null}
       </section>
       {error && (
         <p className="notice error" role="alert">
@@ -164,6 +177,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
                   "PUT",
                 );
                 setData(value);
+                if (value.discovery?.state === "done") setCollectionMessage("");
                 setDraft(value.preferences);
                 setCopied(null);
               })
@@ -220,6 +234,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
                   >
                     {entry.title}
                   </button>
+                  {entry.aiDescription && <p>{entry.aiDescription}</p>}
                   <p className="small muted">
                     {entryWhen(entry)} ·{" "}
                     {entry.cityLabel ||
@@ -243,88 +258,46 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
       )}
       <section className="product-panel">
         <h2>Сообщение для чата компании</h2>
-        <p>
-          Готовый текст с датами, местом и ссылками. Личные заметки и решения об
-          участии не включаются. Отправьте скопированный текст в нужный чат.
-        </p>
         <p className="small muted">
-          Данные на{" "}
-          {new Date(data.asOf).toLocaleString("ru-RU", {
-            timeZone: "Europe/Moscow",
-          })}{" "}
-          МСК. Большие подборки разделены на сообщения.
+          В подборку входят только проверенные мероприятия. Личные заметки и отметки об участии остаются в вашем плане.
         </p>
-        <p className="small muted">
-          Сообщение готовится ИИ автоматически в фоне. Даты и ссылки
-          подставляются из проверенных карточек.
+        <p role="status">
+          {!data.aiAvailable ? "ИИ отключён. Подборка собрана по шаблону."
+            : data.aiDraft?.count ? `Справки ИИ · ${data.aiDraft.summaryCount ?? 0} из ${data.aiDraft.count}. Перед отправкой сверьте текст с источниками.`
+            : "В этом периоде пока нет проверенных мероприятий."}
         </p>
-        {!data.aiAvailable ? (
-          <p className="notice">
-            ИИ не запущен. Пока показан автоматически собранный шаблон.
-          </p>
-        ) : data.aiDraft?.status === "ready" ? (
-          <p role="status">
-            ИИ-обзор обновлён{" "}
-            {data.aiDraft.asOf &&
-              new Date(data.aiDraft.asOf).toLocaleString("ru-RU")}
-            .
-          </p>
-        ) : (
-          <p role="status">
-            {data.aiDraft?.status === "error"
-              ? "ИИ временно недоступен. Сервер повторит подготовку автоматически."
-              : "ИИ готовит обзор. Он появится автоматически после обработки."}
-          </p>
+        {data.aiWeek && (
+          <details>
+            <summary>Недельный обзор{data.aiWeek.start && data.aiWeek.end &&
+              ` · ${date(data.aiWeek.start)}–${date(data.aiWeek.end)}`}</summary>
+            {data.aiWeek.parts?.map((part, i) => (
+              <div key={i}>
+                <label>Недельный обзор {i + 1}
+                  <textarea className="overview-message" readOnly value={part} onFocus={e => e.currentTarget.select()} />
+                </label>
+                <button className="btn" disabled={!data.aiWeek?.count} onClick={() =>
+                  void run(async () => {
+                    await navigator.clipboard.writeText(part);
+                    setCopied(-i - 1);
+                  })}>Скопировать недельный обзор {i + 1}</button>
+                {copied === -i - 1 && <span role="status"> Скопировано</span>}
+              </div>
+            ))}
+          </details>
         )}
-        <details>
-          <summary>Обзор на ближайшую неделю</summary>
-          {data.aiWeek?.status === "ready" ? (
-            data.aiWeek.parts?.map((part, i) => (
-              <label key={i}>
-                Недельный обзор {i + 1}
-                <textarea
-                  readOnly
-                  value={part}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-              </label>
-            ))
-          ) : (
-            <p>Недельный обзор готовится автоматически.</p>
-          )}
-        </details>
-        {(data.aiDraft?.status === "ready"
-          ? (data.aiDraft.parts ?? data.parts)
-          : data.parts
-        ).map((part, i) => (
+        {parts.map((part, i) => (
           <div key={i}>
             <label>
-              Сообщение {i + 1} из{" "}
-              {
-                (data.aiDraft?.status === "ready"
-                  ? (data.aiDraft.parts ?? data.parts)
-                  : data.parts
-                ).length
-              }
-              <textarea
-                className="overview-message"
-                aria-label={`Сообщение ${i + 1} из ${(data.aiDraft?.status === "ready" ? (data.aiDraft.parts ?? data.parts) : data.parts).length}`}
-                readOnly
-                value={part}
-                onFocus={(e) => e.currentTarget.select()}
-              />
+              Сообщение {i + 1} из {parts.length}
+              <textarea className="overview-message" readOnly value={part}
+                aria-label={`Сообщение ${i + 1} из ${parts.length}`}
+                onFocus={e => e.currentTarget.select()} />
             </label>
-            <button
-              className="btn"
-              onClick={() =>
-                void run(async () => {
-                  await navigator.clipboard.writeText(part);
-                  setCopied(i);
-                })
-              }
-            >
-              Скопировать сообщение {i + 1}
-            </button>
+            <button className="btn" disabled={data.aiDraft?.count === 0} onClick={() =>
+              void run(async () => {
+                await navigator.clipboard.writeText(part);
+                setCopied(i);
+              })}>Скопировать сообщение {i + 1}</button>
             {copied === i && <span role="status"> Скопировано</span>}
           </div>
         ))}

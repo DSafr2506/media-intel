@@ -137,7 +137,7 @@ class Storage:
         with self.connect() as conn:
             if [
                 r[0] for r in conn.execute("SELECT version_num FROM alembic_version")
-            ] != ["0001"]:
+            ] != ["0002"]:
                 raise RuntimeError("Database migration required")
             from sqlalchemy import select
             from .schema import metadata

@@ -112,9 +112,9 @@ def main():
                 parser.error("--source is required")
             print(json.dumps(import_legacy(storage, args.source)))
         elif args.action == "seed-registry":
-            from backend.app.registry import import_registry
+            from .registry import seed_registry
 
-            import_registry(storage)
+            print(json.dumps(seed_registry(storage)))
         print("Completed.")
     finally:
         storage.close()

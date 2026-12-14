@@ -329,13 +329,14 @@ class GoogleCalendar:
                 path = (
                     API + "/calendars/" + quote(value["calendar"], safe="") + "/events"
                 )
+                held = set()
                 entries = (
                     self.overview.calendar_entries(user_id)
                     if value["mode"] == "overview"
-                    else self.planning.calendar_entries(user_id)
+                    else self.planning.calendar_entries(user_id, held=held)
                 )
                 desired = {e["id"]: e for e in entries if not e.get("cancelled")}
-                for entry_id in set(value["events"]) - set(desired):
+                for entry_id in set(value["events"]) - set(desired) - held:
                     if getattr(self, "stop", None) is not None and self.stop.is_set():
                         return
                     if primary:

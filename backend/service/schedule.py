@@ -13,6 +13,12 @@ def next_collection(at, weekday=5, hour=9):
     return result
 
 
+def collection_due(record, at):
+    # Manual requests use UTC, weekly runs use Moscow time.
+    value = record.get("nextRun")
+    return not value or datetime.fromisoformat(value) <= at
+
+
 def recover_collections(db, at, weekday=5, hour=9):
     """Called only after obtaining worker leadership, so no collection is active."""
     with db.connect() as conn:

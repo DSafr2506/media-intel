@@ -173,3 +173,42 @@ source_documents = table(
     required("body", LargeBinary),
     required("observed_at", String(40)),
 )
+
+conference_series = table(
+    "conference_series", ident(), Column("identity", Text, nullable=False, unique=True)
+)
+conference_editions = table(
+    "conference_editions",
+    ident(),
+    Column(
+        "series_id", String(128), ForeignKey("conference_series.id"), nullable=False
+    ),
+    required("year", Integer),
+    Column(
+        "event_id", String(128), ForeignKey("entries.id"), nullable=False, unique=True
+    ),
+    required("seed"),
+    required("step", String(32)),
+)
+Index(
+    "series_year",
+    conference_editions.c.series_id,
+    conference_editions.c.year,
+    unique=True,
+)
+registry_rows = table(
+    "registry_rows",
+    Column("snapshot", String(64), primary_key=True),
+    Column("sheet", Text, primary_key=True),
+    Column("row_number", Integer, primary_key=True),
+    Column(
+        "edition_id", String(128), ForeignKey("conference_editions.id"), nullable=False
+    ),
+)
+registry_aliases = table(
+    "registry_aliases",
+    Column("event_id", String(128), ForeignKey("entries.id"), primary_key=True),
+    Column(
+        "edition_id", String(128), ForeignKey("conference_editions.id"), nullable=False
+    ),
+)

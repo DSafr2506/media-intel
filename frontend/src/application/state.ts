@@ -74,7 +74,10 @@ export function validateState(x: unknown): string | null {
   if (!x || typeof x !== 'object') return 'сохранённое состояние повреждено';
   const s = x as DemoState;
   if (s.schemaVersion !== SCHEMA_VERSION) return 'сохранено другой версией демо';
-  if (s.snapshotId !== registryInfo.snapshotId) return 'сохранено для другого снимка реестра';
+  // В этих двух снимках проверено совпадение всех 186 пар ID и названия.
+  const sameEditions = s.snapshotId === '3EB57A2D11951DB904517EF6FB619D848AC560449EB5E453A3B8F2EBF15442FD'
+    && registryInfo.snapshotId === '9D23C5DEA300C02CFC7048F535614C959614FD7900E60B83AC64564207AF381F';
+  if (!sameEditions && s.snapshotId !== registryInfo.snapshotId) return 'сохранено для другого снимка реестра';
   if (typeof s.day !== 'number' || s.day < 1 || s.day > 7) return 'неверный день сценария';
   if (ARRAY_KEYS.some((k) => !Array.isArray(s[k]))) return 'не хватает данных в сохранённом состоянии';
   return null;

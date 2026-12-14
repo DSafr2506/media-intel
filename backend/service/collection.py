@@ -10,6 +10,8 @@ from .models import EXTRACTION_VERSION, ModelGateway
 from .model_client import model_identity
 from .catalog_window import catalog_event
 from .organizers import extract_organizer
+from .registry import candidate_id
+from .documents import snapshot
 
 
 class Links(HTMLParser):
@@ -51,28 +53,33 @@ class Collector:
         self.db, self.config, self.bot = db, config, bot
         self.models = ModelGateway(config, db)
 
-    def page(self, url, root, policy):
-        if not policy.can_fetch(USER_AGENT, url):
-            raise ValueError("Источник запрещает обработку в robots.txt")
-        html, final = fetch_page(url)
-        if urlsplit(final).hostname != urlsplit(root).hostname:
+    @staticmethod
+    def guard(url, root, policy=None):
+        if urlsplit(url).hostname != urlsplit(root).hostname:
             raise ValueError("Новый домен требует подтверждения администратором")
-        if not policy.can_fetch(USER_AGENT, final):
-            raise ValueError("Конечный URL запрещён robots.txt")
-        return html
+        if policy is not None and not policy.can_fetch(USER_AGENT, url):
+            raise ValueError("Источник запрещает обработку в robots.txt")
+
+    def page(self, url, root, policy):
+        html, final = fetch_page(url, guard=lambda u: self.guard(u, root, policy))
+        self.guard(final, root, policy)
+        return html, final
 
     def run(self, record):
         source = SourceSpec.model_validate(record)
         policy = RobotFileParser()
         try:
-            robots, _ = fetch_page(urljoin(source.url, "/robots.txt"))
+            robots, _ = fetch_page(
+                urljoin(source.url, "/robots.txt"),
+                guard=lambda u: self.guard(u, source.url),
+            )
             policy.parse(robots.splitlines())
         except ValueError as exc:
             if "HTTP 404" not in str(exc):
                 raise
             policy.parse([])
-        root = self.page(source.url, source.url, policy)
-        links = Links(source.url)
+        root, root_url = self.page(source.url, source.url, policy)
+        links = Links(root_url)
         links.feed(root)
         if root.lstrip().startswith("<?xml") or root.lstrip().startswith(
             ("<rss", "<feed", "<urlset", "<sitemapindex")
@@ -89,8 +96,8 @@ class Collector:
             except ElementTree.ParseError:
                 pass
         # Bounded discovery: only the explicitly approved domain, depth one.
-        urls = [source.url] + (
-            sorted(links.links - {source.url})[:20]
+        urls = [root_url] + (
+            sorted(links.links - {source.url, root_url})[:20]
             if record.get("discover", True)
             else []
         )
@@ -99,7 +106,11 @@ class Collector:
             if getattr(self, "stop", None) is not None and self.stop.is_set():
                 break
             try:
-                html = root if url == source.url else self.page(url, source.url, policy)
+                html, url = (
+                    (root, root_url)
+                    if url == root_url
+                    else self.page(url, source.url, policy)
+                )
                 now = current_time()
                 document_hash = hashlib.sha256(html.encode()).hexdigest()
                 cache_key = "document:" + hashlib.sha256(url.encode()).hexdigest()
@@ -141,18 +152,13 @@ class Collector:
                 page_found = []
                 with self.db.connect() as conn:
                     self.db.lock(conn, 20261211)
-                    import zlib
-
-                    conn.execute(
-                        "INSERT INTO source_documents(id,url,content_hash,body,observed_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-                        (
-                            hashlib.sha256((url + document_hash).encode()).hexdigest(),
-                            url,
-                            document_hash,
-                            zlib.compress(html.encode()),
-                            stamp(),
-                        ),
-                    )
+                    snapshot(self.db, url, html.encode(), "html")
+                    registry_ids = {
+                        row[0]
+                        for row in conn.execute(
+                            "SELECT event_id FROM conference_editions UNION SELECT event_id FROM registry_aliases"
+                        )
+                    }
                     for entry in candidates:
                         entry = entry.model_copy(
                             update={
@@ -167,11 +173,19 @@ class Collector:
                         existing = [
                             Entry.model_validate(x) for x in self.db.rows("entries")
                         ]
+                        registered = candidate_id(conn, entry)
+                        if not registered and entry.sourceUrl != url:
+                            registered = candidate_id(
+                                conn, entry.model_copy(update={"sourceUrl": url})
+                            )
                         match = next(
                             (
                                 e
                                 for e in existing
-                                if e.sourceUrl == entry.sourceUrl
+                                if not registered
+                                and e.id not in registry_ids
+                                and e.service == entry.service
+                                and e.sourceUrl == entry.sourceUrl
                                 and e.title == entry.title
                                 and (
                                     not e.start
@@ -181,6 +195,10 @@ class Collector:
                             ),
                             None,
                         )
+                        if registered or entry.id in registry_ids:
+                            # The registry pipeline owns these cards, including cancellations.
+                            page_found.append(registered or entry.id)
+                            continue
                         if match:
                             entry = entry.model_copy(update={"id": match.id})
                         old = next((e for e in existing if e.id == entry.id), None)

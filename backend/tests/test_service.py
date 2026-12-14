@@ -443,3 +443,56 @@ def test_manual_collection_queues_enabled_sources_once(service):
     assert rows["one"]["status"] == "queued"
     assert rows["busy"]["status"] == "collecting" and rows["off"]["status"] == "ok"
     assert client.post("/api/me/collection", json={}).status_code == 429
+
+
+def test_registry_preserves_plan_and_pending_card(service):
+    from backend.app.registry import load_registry, registry_entry
+    from backend.service.registry import seed_registry, discovery_inputs
+    from backend.service.planning import Planning, PlanInput
+
+    client, db, identity, admin_id, config = service
+    source = load_registry()
+    source["editions"] = source["editions"][:1]
+    entry = registry_entry(source["editions"][0])
+    db.put("entries", entry.id, entry.model_dump())
+    planning = Planning(db, identity)
+    before = planning.put(admin_id, entry.id, PlanInput(decision="going", note="private"))
+    assert seed_registry(db, source)["created"] == 0
+    assert seed_registry(db, source)["created"] == 0
+    seed, = discovery_inputs(db, 2027)
+    assert seed.event_id == entry.id
+    assert "private" not in seed.model_dump_json()
+    assert planning.state(admin_id)["plans"] == before["plans"]
+    assert planning.calendar_entries(admin_id) == []
+
+
+def test_manual_refresh_includes_registry_and_returns_discovery(service, monkeypatch):
+    import threading
+    from backend.app.registry import load_registry
+    from backend.service.registry import seed_registry
+    from backend.service.discovery_jobs import run_due
+
+    client, db, _, _, config = service
+    source = load_registry()
+    source["editions"] = source["editions"][:1]
+    raw = source["editions"][0]
+    raw["year"] = config.catalog_year
+    seed_registry(db, source)
+    monkeypatch.setattr(
+        "backend.service.discovery_jobs.discover",
+        lambda seed, *args: {
+            "editionId": seed.edition_id,
+            "url": seed.website,
+            "reason": "title_year",
+            "status": "candidate",
+        },
+    )
+    assert client.post("/api/me/collection", json={}).json()["queued"] == 1
+    assert client.post("/api/me/collection", json={}).status_code == 429
+    run_due(db, config, threading.Event())
+    job = client.get("/api/me/overview").json()["discovery"]
+    assert job["completed"] == job["found"] == 1
+    entries = client.get("/api/events").json()["entries"]
+    card = next(e for e in entries if e.get("editionId"))
+    assert card["announcement"]["url"] == raw["website"]
+    assert card["verificationStatus"] == "pending"

@@ -3,6 +3,7 @@
 import calendar
 from datetime import datetime, time, timedelta
 from typing import Literal
+from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 from fastapi import HTTPException
 from backend.app.catalog import MSK, CITIES, parse_time, public_entry, verification
@@ -54,9 +55,11 @@ def clean(value, limit):
 
 
 def display_date(entry):
+    zone = ZoneInfo(entry.eventZone) if entry.eventZone else MSK
+    label = entry.eventZone if zone != MSK else "МСК"
     start, end = (
-        parse_time(entry.start).astimezone(MSK),
-        parse_time(entry.end).astimezone(MSK),
+        parse_time(entry.start).astimezone(zone),
+        parse_time(entry.end).astimezone(zone),
     )
     last = end - timedelta(microseconds=1)
     if entry.allDay:
@@ -66,8 +69,8 @@ def display_date(entry):
             else f"{start:%d.%m.%Y}–{last:%d.%m.%Y}"
         ) + " · весь день"
     if start.date() == last.date():
-        return f"{start:%d.%m.%Y} · {start:%H:%M}–{end:%H:%M} МСК"
-    return f"{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M} МСК"
+        return f"{start:%d.%m.%Y} · {start:%H:%M}–{end:%H:%M} {label}"
+    return f"{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M} {label}"
 
 
 def event_block(entry):

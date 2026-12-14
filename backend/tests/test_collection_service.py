@@ -40,7 +40,8 @@ def html(start="2026-12-20T10:00:00+03:00"):
 
 
 def test_automatic_discovery_and_verified_publication(catalog, monkeypatch):
-    def fetch(url):
+    def fetch(url, *, guard):
+        guard(url)
         if url.endswith("robots.txt"):
             return "User-agent: *\nAllow: /", url
         return (
@@ -72,7 +73,7 @@ def test_event_change_and_notification_commit_together(catalog, monkeypatch):
     active = {"time": "2026-12-20T10:00:00+03:00"}
     monkeypatch.setattr(
         "backend.service.collection.fetch_page",
-        lambda url: (
+        lambda url, *, guard: (
             "User-agent: *\nAllow: /"
             if url.endswith("robots.txt")
             else html(active["time"]),

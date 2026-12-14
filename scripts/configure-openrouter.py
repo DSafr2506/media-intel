@@ -25,6 +25,9 @@ def configure(path, key, model):
         MODEL_NAME=model,
         MODEL_API_KEY=key,
         MODEL_ENABLED="false",
+        MODEL_FREE_ONLY="true"
+        if model == "openrouter/free" or model.endswith(":free")
+        else "false",
         MODEL_MONTHLY_REQUEST_LIMIT="100",
     )
     values.setdefault("MODEL_TEXT_CHARS", "12000")
@@ -52,7 +55,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Настройка OpenRouter со скрытым вводом ключа; без API-запросов"
     )
-    parser.add_argument("--model", default="qwen/qwen3.7-plus")
+    parser.add_argument("--model", default="openrouter/free")
     args = parser.parse_args()
     if not sys.stdin.isatty():
         parser.error(

@@ -41,7 +41,7 @@ export function parseRegistryRows({ header, rows, chinaHeader, chinaRows }) {
     if (!title) throw new Error(`строка ${row}: пустое название`);
     if (!/^\d{4}$/.test(year)) throw new Error(`строка ${row}: год «${year}»`);
     return {
-      id: `registry-2027-${num}`,
+      id: `registry-${year}-${num}`,
       origin: 'registry',
       number: Number(num),
       title,
@@ -76,7 +76,10 @@ export function parseRegistryRows({ header, rows, chinaHeader, chinaRows }) {
       chinaCountry[cells[6]] = (chinaCountry[cells[6]] ?? 0) + 1;
       const same = editions.filter((e) => norm(e.title) === norm(cells[8]));
       const eq = same.length === 1 && COLS.slice(1).every((c, i) => norm(same[0].raw[c]) === norm(cells[i + 1]));
-      if (eq) chinaMatched++;
+      if (eq) {
+        chinaMatched++;
+        (same[0].duplicateRefs ??= []).push({ sheet: 'Китай', row });
+      }
       else warnings.push(`Китай, строка ${row}: нет однозначного совпадения с основным листом`);
     }
     if (china.length === 0) warnings.push('лист «Китай» пуст');

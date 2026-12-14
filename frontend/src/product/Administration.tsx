@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { LiveEntry, User } from "./Product";
+import { verificationReport } from "./verificationReport";
+import { Comparison } from "./Comparison";
 import { request } from "./api";
 import { TOPICS, EVENT_TYPES } from "../domain/local-events";
 
@@ -79,11 +81,17 @@ export function Administration({
         eventType: values.eventType,
         topics: values.topic ? [values.topic] : [],
         official: true,
+        organizer: String(values.organizer || "").trim(),
+        eventCity: String(values.eventCity || "").trim(),
+        eventCountry: String(values.eventCountry || "").trim(),
+        eventZone: String(values.eventZone || "").trim(),
         discover: values.discover === "on",
       });
       form.reset();
     });
   }
+  const report = verificationReport(entries);
+  const disputed = entries.filter(e => e.verificationStatus === "disputed" && e.editionId);
   const statuses: Record<string, string> = {
     queued: "В очереди",
     collecting: "Обрабатывается",
@@ -95,6 +103,38 @@ export function Administration({
   return (
     <div className="product-settings">
       <h2>Управление каталогом</h2>
+      {report.total > 0 && (
+        <section className="product-panel" aria-label="Результаты проверки">
+          <h3>Подтверждено выпусков · {report.verified} из {report.total}</h3>
+          <p className="small muted">Каждый выпуск учтён один раз по основной причине. Раскройте группу, чтобы увидеть названия.</p>
+          {report.groups.map(([reason, group]) => (
+            <details key={reason}>
+              <summary>{reason} · {group.length}</summary>
+              <ul>
+                {group.map(row => (
+                  <li key={row.editionId}>
+                    {row.title}
+                    {row.announcement?.reviewDomains?.length ? " · " + row.announcement.reviewDomains.join(", ") : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </section>
+      )}
+      {disputed.length > 0 && (
+        <section className="product-panel" aria-label="Расхождения">
+          <h3>Расхождения · {disputed.length}</h3>
+          <p className="small muted">Сверьте анонсы перед подтверждением. При следующем сборе сервис повторит проверку.</p>
+          {disputed.map(entry => (
+            <details key={entry.id}>
+              <summary>{entry.title}</summary>
+              {entry.resolution ? <Comparison report={entry.resolution} /> :
+                <p>{entry.verificationReason} · Ожидается повторная проверка</p>}
+            </details>
+          ))}
+        </section>
+      )}
       {model && (
         <section className="product-panel">
           <h3>Обработка через ИИ</h3>
@@ -204,6 +244,15 @@ export function Administration({
                 </select>
               </label>
             </div>
+            <details>
+              <summary>Проверка конференций</summary>
+              <label>Организатор по данным сайта<input name="organizer" maxLength={300} /></label>
+              <div className="grid-2">
+                <label>Город<input name="eventCity" maxLength={120} /></label>
+                <label>Страна<input name="eventCountry" maxLength={120} /></label>
+              </div>
+              <label>Часовой пояс IANA<input name="eventZone" placeholder="Europe/Moscow" maxLength={80} /></label>
+            </details>
             <label>
               Направление
               <select name="topic">

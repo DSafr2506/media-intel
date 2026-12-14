@@ -122,7 +122,7 @@ def test_oauth_encrypted_bound_single_use_and_no_email_access(google):
     assert not client.get("/api/me/google").json()["connected"]
 
 
-def test_sync_upsert_no_duplicates_updates_removals_and_privacy(google):
+def test_sync_upsert_no_duplicates_updates_removals_and_privacy(google, monkeypatch):
     client, db, uid, gateway, calls, remote = google
     state = connect(client)
     client.get(
@@ -151,6 +151,11 @@ def test_sync_upsert_no_duplicates_updates_removals_and_privacy(google):
     assert (
         len(remote) == 1 and next(iter(remote.values()))["summary"] == "Updated event"
     )
+    monkeypatch.setattr("backend.service.planning.decisions_for", lambda *_: {
+        "real": {"status": "disputed", "reasons": ["Проверка дат"]}
+    })
+    due(gateway, uid)
+    assert len(remote) == 1
     client.put("/api/me/plans/real", json={"decision": "none", "revision": 1})
     due(gateway, uid)
     assert remote == {}

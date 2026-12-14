@@ -447,3 +447,106 @@
   font-size: 14px;
   line-height: 1.6;
 }
+.product-comparison {
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.product-comparison table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.product-comparison :is(th, td) {
+  padding: 0.5rem;
+  border-bottom: 1px solid #dfe5e8;
+  vertical-align: top;
+  white-space: pre-line;
+}
+.product-comparison small {
+  display: block;
+  font-weight: normal;
+}
+.product-comparison .different {
+  background: #fff3da;
+  color: #704806;
+}
+.publication-actions {
+  display: grid;
+  gap: 0.6rem;
+  white-space: nowrap;
+}
+.publication-dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+.publication-list {
+  max-height: 32vh;
+  overflow-y: auto;
+  border-block: 1px solid #dfe5e8;
+}
+.publication-list label {
+  padding: 0.75rem 0.3rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.publication-list label:hover {
+  background: #f1f7f7;
+}
+.publication-list small {
+  display: block;
+  margin-top: 0.25rem;
+  color: #536871;
+}
+.publication input {
+  accent-color: var(--action);
+  min-width: 0;
+}
+.publication .overview-message {
+  min-height: 44vh;
+  margin-bottom: 0.6rem;
+}
+@media (max-width: 540px) {
+  .product-dialog.publication { padding: 1rem; }
+  .publication h2 { font-size: 1.15rem; }
+}
+.publication details {
+  padding: .75rem 0;
+  border-top: 1px solid #dfe8e9;
+}
+.publication summary {
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.publication details[open] > summary { margin-bottom: .75rem; }
+.publication fieldset {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.publication .publication-dates { align-items: end; }
+.publication .row { flex-wrap: wrap; }
+.publication .btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.publication-archive { white-space: pre-wrap; overflow-wrap: anywhere; }
+.publication-submit {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  padding: .75rem 0;
+  background: white;
+  border-top: 1px solid #dfe5e8;
+}
+.publication-empty {
+  padding: .9rem 1rem;
+  border-radius: .6rem;
+  background: #f1f7f7;
+}
+.publication-empty p { margin: 0 0 .75rem; }

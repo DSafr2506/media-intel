@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEMO_AS_OF, DEMO_ENTRIES, verificationOf, visibleEvents } from '../src/domain/local-events';
+import { entryWhen, DEMO_AS_OF, DEMO_ENTRIES, verificationOf, visibleEvents } from '../src/domain/local-events';
 const now = new Date(DEMO_AS_OF);
 
 describe('проверенные профессиональные ивенты', () => {
@@ -24,4 +24,11 @@ describe('проверенные профессиональные ивенты',
     expect(verificationOf({ ...sample, address: '' }, now).status).toBe('pending');
     expect(verificationOf({ ...sample, sourceOfficial: false }, now).status).toBe('pending');
   });
+});
+
+it('сохраняет местные даты конференции по обе стороны полуночи', () => {
+  const item = { ...DEMO_ENTRIES[0], eventZone: 'Asia/Singapore',
+    start: '2027-05-26T00:00:00+08:00', end: '2027-05-29T00:00:00+08:00' };
+  expect(entryWhen({ ...item, allDay: true })).toBe('26 мая — 28 мая · время не указано');
+  expect(entryWhen({ ...item, allDay: false })).toMatch(/29 мая.*00:00 Asia\/Singapore/);
 });

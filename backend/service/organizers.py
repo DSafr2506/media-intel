@@ -107,3 +107,81 @@ def extract_organizer(html, source, at):
             },
         )
     ]
+
+
+# Reviewed identities. Organizer references only, never a source of event dates.
+ORGANIZERS = {
+    "https://itm-ai.ru/": ('ООО "КОНСЭФ"', "https://itm-ai.ru/vizitors/"),
+    "https://ocs-forum.ru/": (
+        "OCS",
+        "https://www.ocs.ru/news/vsye-chudesatee-i-chudesatee-na-puti-it-11-fevralya-na-it-osi-2027-obsudyat-novuyu-realnost-it-bizne/",
+    ),
+}
+
+
+def layout_evidence(body, url, observed):
+    """Reconstruct a single edition from a reviewed layout and visible participation rules."""
+    from backend.app.collector import SourceSpec
+    from .discovery import Page
+
+    if url not in ORGANIZERS:
+        return None
+    entries = extract_organizer(
+        body, SourceSpec(url=url, service="conference", official=True), observed
+    )
+    if len(entries) != 1:
+        return None
+    entry = entries[0]
+    page = Page()
+    page.feed(body)
+    text = " ".join(" ".join(page.parts).split())
+    profile = PROFILES[urlsplit(url).hostname + "/"]
+    # Archive links can mention an earlier edition. Anchor the date to the current heading.
+    date = re.search(profile["date"], text, re.I)
+    if not date or not any(
+        heading["year"] == date["year"]
+        and 0 <= date.start() - heading.end() <= 300
+        and not re.search(r"\b20\d{2}\b", text[heading.end() : date.start()])
+        for heading in re.finditer(profile["title"], text, re.I)
+    ):
+        return None
+    for field in ("date", "location"):
+        if len({m[0].casefold() for m in re.finditer(profile[field], text, re.I)}) != 1:
+            return None
+    if entry.status != "active" or re.search(
+        r"\b(?:отмен[её]н[ао]?|перен[её]с[её]н[ао]?|переносится|отмена форума|даты уточняются|postponed|cancelled|rescheduled)\b",
+        text,
+        re.I,
+    ):
+        return None
+    organizer, reference = ORGANIZERS[url]
+    if organizer.casefold() not in text.casefold():
+        return None
+    registration = ""
+    if url == "https://itm-ai.ru/":
+        mode = "hybrid"
+        proof = "Очное с трансляцией"
+        if (
+            proof.casefold() not in text.casefold()
+            or "заочное участие" not in text.casefold()
+        ):
+            return None
+        registration = url + "registration/"
+        if not any(
+            href in (registration, "/registration/")
+            and label.strip().casefold() == "регистрация"
+            for href, label in page.links
+        ):
+            return None
+    else:
+        mode = "offline"
+        proof = "Четыре зала для докладов"
+        if proof.casefold() not in text.casefold() or re.search(
+            r"\b(?:онлайн|гибридный формат|трансляция|дистанционное участие)\b",
+            text,
+            re.I,
+        ):
+            return None
+        if not re.search(r"контакты организаторов.{0,150}@ocs\.ru\b", text, re.I):
+            return None
+    return entry, organizer, reference, mode, proof, registration

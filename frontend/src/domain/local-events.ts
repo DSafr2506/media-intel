@@ -12,7 +12,26 @@ export const TOPICS = [
   ['marketing', 'Маркетинг и PR'], ['media', 'Медиа'], ['business', 'Бизнес'], ['science', 'Наука'],
 ] as const;
 
+interface CheckedPage {
+  url: string;
+  observedAt: string;
+  approved: boolean;
+  values: Record<string, string[]>;
+}
+
+export interface Resolution {
+  state: 'review' | 'resolved';
+  message: string;
+  checkedAt: string;
+  reasons: string[];
+  secondaryReasons?: string[];
+  differences?: string[];
+  primary?: CheckedPage;
+  secondary?: CheckedPage;
+}
+
 export interface LocalEntry {
+  resolution?: Resolution | null;
   id: string;
   service: Service;
   title: string;
@@ -35,7 +54,28 @@ export interface LocalEntry {
   description?: string;
   registrationDeadline?: string;
   isDemo: boolean;
+  extraction?: {
+    status: string;
+    facts: { field: string; value: string; quote: string; method: string; page?: number; path?: string }[];
+    rejected: number;
+    attempts: { model?: string; cached: boolean }[];
+  } | null;
+  announcement?: {
+    status: string; reason: string; url?: string; checkedAt: string;
+    reviewDomains?: string[]; search?: string;
+    budget?: number; attempted?: number; depthLimit?: number;
+    document?: { kind: string; observedAt: string; changed?: boolean; renderedId?: string };
+    lastDocument?: { observedAt: string };
+  } | null;
+  editionId?: string;
+  seriesId?: string;
+  registryDate?: string | null;
   verificationStatus?: string;
+  verificationIssues?: string[];
+  organizer?: string;
+  country?: string;
+  eventZone?: string;
+  attendanceMode?: 'offline' | 'online' | 'hybrid' | '';
   verificationReason?: string;
 }
 
@@ -66,9 +106,9 @@ export function visibleEvents(entries: LocalEntry[], city: City | 'both', topic:
     .sort((a, b) => (a.start ? Date.parse(a.start) : Infinity) - (b.start ? Date.parse(b.start) : Infinity) || a.title.localeCompare(b.title));
 }
 
-export function eventTime(value: string | null, full = true) {
+export function eventTime(value: string | null, full = true, timeZone = 'Europe/Moscow') {
   if (!value) return 'Дата уточняется';
-  return new Date(value).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', ...(full ? { day: 'numeric', month: 'long' } as const : {}), hour: '2-digit', minute: '2-digit' });
+  return new Date(value).toLocaleString('ru-RU', { timeZone, ...(full ? { day: 'numeric', month: 'long' } as const : {}), hour: '2-digit', minute: '2-digit' });
 }
 
 export function cityLabel(e: LocalEntry): string {
@@ -76,12 +116,15 @@ export function cityLabel(e: LocalEntry): string {
 }
 
 export function entryWhen(e: LocalEntry): string {
-  if (!e.start) return 'Дата уточняется';
+  if (!e.start) return e.registryDate ? `По реестру · ${e.registryDate} · дата не подтверждена` : 'Дата уточняется';
+  const timeZone = e.eventZone || 'Europe/Moscow';
   if (e.allDay) {
-    const format = (value: number) => new Date(value).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long' });
+    const format = (value: number) => new Date(value).toLocaleDateString('ru-RU', { timeZone, day: 'numeric', month: 'long' });
     const first = format(Date.parse(e.start));
     const last = e.end ? format(Date.parse(e.end) - 1) : first;
     return first + (first === last ? '' : ' — ' + last) + ' · время не указано';
   }
-  return eventTime(e.start) + (e.end ? `–${eventTime(e.end, false)}` : '') + ' МСК';
+  const day = (value: string) => new Date(value).toLocaleDateString('sv-SE', { timeZone });
+  const until = e.end ? '–' + eventTime(e.end, day(e.start) !== day(e.end), timeZone) : '';
+  return eventTime(e.start, true, timeZone) + until + ' ' + (timeZone === 'Europe/Moscow' ? 'МСК' : timeZone);
 }
