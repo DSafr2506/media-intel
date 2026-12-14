@@ -241,7 +241,8 @@ jobs:
 
   deploy:
     name: Выкладка на GitHub Pages
-    needs: [check, service, calendar, container]
+    # The static site does not use the Mac artifact or the application image.
+    needs: [check, service]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
