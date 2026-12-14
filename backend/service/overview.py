@@ -6,6 +6,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 from fastapi import HTTPException
+from backend.app.deadlines import deadline_label, due_at
 from backend.app.catalog import MSK, CITIES, parse_time, public_entry, verification
 from .identity import now
 from .catalog_window import catalog_event
@@ -73,7 +74,7 @@ def display_date(entry):
     return f"{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M} {label}"
 
 
-def event_block(entry):
+def event_block(entry, at=None):
     city = CITIES.get(entry.city, entry.cityLabel or "Город уточняется")
     lines = [
         clean(entry.title, 180),
@@ -81,8 +82,7 @@ def event_block(entry):
         clean(city + " · " + (entry.address or "Онлайн"), 220),
     ]
     if entry.registrationDeadline:
-        deadline = parse_time(entry.registrationDeadline).astimezone(MSK)
-        lines.append(f"Регистрация до {deadline:%d.%m.%Y %H:%M} МСК")
+        lines.append("Регистрация завершена" if at and due_at(entry) <= at else "Регистрация до " + deadline_label(entry))
     for label, url in [
         ("Источник", entry.sourceUrl),
         ("Регистрация", entry.registrationUrl),
@@ -161,7 +161,7 @@ def build_overview(entries, preferences, at=None, year=None):
         ("local", "Ивенты · ближайшие две недели", event_end),
     ]:
         heading = f"{title}\n{start:%d.%m.%Y}–{end - timedelta(days=1):%d.%m.%Y}"
-        cards = [event_block(e) for e in selected[service]]
+        cards = [event_block(e, at) for e in selected[service]]
         blocks.append(
             heading
             + "\n\n"

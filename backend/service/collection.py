@@ -6,7 +6,8 @@ from urllib.robotparser import RobotFileParser
 from backend.app.collector import fetch_page, extract, SourceSpec, USER_AGENT
 from backend.app.catalog import Entry, current_time
 from .identity import identifier, stamp
-from .models import EXTRACTION_VERSION, ModelGateway
+from backend.app.deadlines import extract_deadline
+from .models import EXTRACTION_VERSION, ModelGateway, TextPage
 from .model_client import model_identity
 from .catalog_window import catalog_event
 from .organizers import extract_organizer
@@ -144,6 +145,9 @@ class Collector:
                     ]
                 elif not candidates:
                     candidates = self.models.extract(html, page_source, now)
+                visible = TextPage()
+                if len(candidates) == 1 and source.official:
+                    visible.feed(html)
                 candidates = [
                     e
                     for e in candidates
@@ -160,6 +164,20 @@ class Collector:
                         )
                     }
                     for entry in candidates:
+                        if entry.sourceOfficial and entry.status == "active":
+                            description = TextPage()
+                            description.feed(entry.description)
+                            texts = [" ".join(description.parts)]
+                            page_text = " ".join(visible.parts)
+                            offset = page_text.casefold().find(entry.title.casefold())
+                            if offset >= 0:
+                                texts.append(page_text[offset:offset+1800])
+                            zone = entry.eventZone or ("Europe/Moscow" if entry.city in ("moscow", "spb") else "")
+                            deadline, proof = extract_deadline(texts, entry.start, zone)
+                            entry = entry.model_copy(update={
+                                "registrationDeadline": deadline,
+                                "evidence": {**entry.evidence, **proof},
+                            })
                         entry = entry.model_copy(
                             update={
                                 "evidence": {

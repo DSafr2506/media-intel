@@ -1,5 +1,5 @@
 """Shared catalog and conservative publication gate. No model can set 'verified'."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, model_validator
@@ -61,7 +61,10 @@ class Entry(BaseModel):
         if self.checkedAt:
             parse_time(self.checkedAt)
         if self.registrationDeadline:
-            parse_time(self.registrationDeadline)
+            if len(self.registrationDeadline) == 10:
+                date.fromisoformat(self.registrationDeadline)
+            else:
+                parse_time(self.registrationDeadline)
         return self
 
 

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
 
 from backend.app.catalog import Entry, parse_time, verification
+from backend.app.deadlines import due_at
 from backend.app.collector import Scripts, structured_events
 
 from .briefs import plain, public_brief
@@ -47,8 +48,7 @@ def select(state):
     selected = [
         e
         for e in state["candidates"]
-        if matches(e, opt, state["at"])
-        and (not opt.excludePublished or e.id not in state["published"])
+        if (not opt.excludePublished or e.id not in state["published"])
         and (not opt.newOnly or e.id in state["recent"])
     ]
     if isinstance(opt, Publication):
@@ -75,7 +75,7 @@ def rank(state):
             score = 3 * len(set(opt.topics).intersection(e.topics)) + int(
                 bool(state["briefs"].get(e.id))
             )
-        when = e.registrationDeadline if opt.format == "reminder" else e.start
+        when = due_at(e).isoformat() if opt.format == "reminder" else e.start
         return (
             -score,
             parse_time(when)
@@ -206,8 +206,19 @@ def publication(config, db, entries, choice, at, published=()):
         raise HTTPException(422, "Проверьте даты начала и окончания периода.")
     popular, recent = metrics(db, choice, at)
     ids = set(choice.ids) if isinstance(choice, Publication) else None
+    countries = {}
+    if choice.geography in ("russia", "abroad", "unknown"):
+        with db.connect() as conn:
+            countries = {
+                row["event_id"]: json.loads(row["seed"]).get("country", "")
+                for row in conn.execute(
+                    "SELECT event_id,seed FROM conference_editions WHERE year=?",
+                    (config.catalog_year,),
+                )
+            }
     candidates = [
-        e for e in entries if (ids is None or e.id in ids) and matches(e, choice, at)
+        e for e in entries if (ids is None or e.id in ids)
+        and matches(e, choice, at, countries.get(e.id, ""))
     ]
     briefs = {
         e.id: public_brief(db, config, e)

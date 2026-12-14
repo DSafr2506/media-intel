@@ -492,3 +492,32 @@ def test_reviewed_layout_proof(store, change, expected):
         assert fields["end"].startswith("2027-02-13")
         assert fields["registrationUrl"] == url + "registration/"
         assert fields["evidence"]["organizerReference"] == url + "vizitors/"
+
+
+@pytest.mark.parametrize("extra,expected", [
+    ("Регистрация участников до 15 июня 2027", "2027-06-15"),
+    ("Registration deadline: June 15, 2027 at 17:00 UTC", "2027-06-15T17:00:00+00:00"),
+    ("Регистрация до 15.06.2027 в 17:00 МСК", "2027-06-15T17:00:00+03:00"),
+    ("Early bird registration closes 10 June 2027", None),
+    ("Speaker registration deadline: June 15, 2027", None),
+    ("Окончание регистрации докладчиков 15 июня 2027", None),
+    ("Регистрация до 31 февраля 2027", None),
+    ("Регистрация до 15 июня", None),
+    ("Регистрация до 10 июля 2027", None),
+    ("Регистрация до 10 июня 2027. Регистрация до 15 июня 2027", None),
+])
+def test_registration_deadline_verified_separately(store, extra, expected):
+    decision = assess(*store, *page(store, banner=BANNER + ". " + extra), [SOURCE], AT)
+    assert decision["status"] == "verified", decision
+    fields = decision["fields"]
+    assert fields["registrationDeadline"] == expected
+    if expected:
+        assert fields["evidence"]["registrationDeadline"] in extra
+    if extra.count("Регистрация до") == 2:
+        assert "deadlineConflict" in fields["evidence"]
+
+
+def test_deadline_from_matching_json_description(store):
+    data = page(store, description="<p>Registration closes on June 21, 2027.</p>")
+    decision = assess(*store, *data, [SOURCE], AT)
+    assert decision["fields"]["registrationDeadline"] == "2027-06-21"

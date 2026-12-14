@@ -5,7 +5,7 @@ from backend.service.config import Config
 from backend.service.storage import Storage
 from backend.service.cli import migrate
 from backend.service.identity import Identity
-from backend.app.catalog import Entry, current_time
+from backend.app.catalog import Entry, current_time, MSK
 
 
 def main():
@@ -39,6 +39,7 @@ def main():
             start=start.isoformat(),
             end=(start + timedelta(hours=2)).isoformat(),
             topics=["ai"],
+            registrationDeadline=(current_time().astimezone(MSK).date() + timedelta(days=1)).isoformat(),
             sourceUrl="https://example.org/test-event",
             sourceOfficial=True,
             status="active",

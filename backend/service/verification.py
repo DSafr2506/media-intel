@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.app.catalog import parse_time
+from backend.app.deadlines import extract_deadline
 from .discovery import title_pattern
 from .discovery_jobs import job_key, results
 from .documents import read_snapshot
@@ -203,14 +204,16 @@ def venue_hints(text, span):
     # Compare only venues directly attached to the same date, not unrelated exhibitors.
     hints = set()
     for match in WRITTEN_DATE.finditer(text):
-        if written_span(match[0]) != span:
-            continue
         tail = text[match.end() : match.end() + 100]
         label = re.match(
             r"\s*[|·,]?\s*([A-ZА-Я][\w-]*(?: [A-ZА-Я][\w-]*){0,5}?)\s+(?P<type>(?i:expo|sands|centre|center|hall|арена))\b",
             tail,
         )
-        if label:
+        if (
+            label
+            and not DEADLINE.search(text[max(0, match.start() - 48) : match.start()])
+            and written_span(match[0]) == span
+        ):
             hints.add(normalize(label[1] + " " + label[2]))
     return hints
 
@@ -239,7 +242,8 @@ def assess(db, seed, a, record, sources, at):
     observed = parse_time(doc["observedAt"])
     if observed > at + timedelta(minutes=5) or at - observed > timedelta(hours=72):
         issues.append("Необходим свежий снимок источника")
-    raw = direct_facts(body, seed, a) if body else []
+    descriptions = []
+    raw = direct_facts(body, seed, a, descriptions=descriptions) if body else []
     windows = excerpts(text, seed, 3400)
     dates = explicit_dates(windows, seed)
     # Re-read native values rather than granting authority to saved model output.
@@ -459,6 +463,9 @@ def assess(db, seed, a, record, sources, at):
         issues.append("Видимый текст не подтверждает название и год")
     if issues or conflicts:
         return verdict()
+    deadline, proof = extract_deadline(
+        descriptions + [chunk for _, _, chunk in windows], begin.isoformat(), zone
+    ) if not cancelled else (None, {})
     return dict(
         status="cancelled" if cancelled else "verified",
         reasons=[],
@@ -480,6 +487,7 @@ def assess(db, seed, a, record, sources, at):
             sourceOfficial=True,
             sourceUrl=a["url"],
             registrationUrl=registration,
+            registrationDeadline=deadline,
             checkedAt=doc["observedAt"],
             evidence=dict(
                 date=start + " — " + end,
@@ -487,6 +495,7 @@ def assess(db, seed, a, record, sources, at):
                 status=status,
                 organizer=organizer,
                 format=mode,
+                **proof,
                 documentHash=doc["contentHash"],
                 **({"renderedId": doc["renderedId"]} if doc.get("renderedId") else {}),
                 verifiedBy=VERSION,

@@ -7,16 +7,19 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-from fastapi import FastAPI, Request, HTTPException, Response
+from fastapi import Body, FastAPI, Request, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from backend.app.deadlines import deadline_info
 from backend.app.catalog import Entry, public_entry
 from backend.app.collector import SourceSpec, public_host
 from backend.app.plans import weekly_plan
 from .config import Config
+from .import_files import MAX_FILE
+from .imports import process as import_document
 from .confirmations import annotate, confirmed, fingerprint
 from .publications import publication
 from .publication_options import (
@@ -28,7 +31,7 @@ from .publication_options import (
     mutate,
     periods,
 )
-from .briefs import public_brief, brief_notice
+from .briefs import public_brief, brief_notice, refresh_request, fingerprint as brief_fingerprint
 from .drafts import draft_view, generate_draft
 from .extraction_jobs import current_results
 from .verification import decisions_for, apply_decision
@@ -76,6 +79,10 @@ class PasswordChange(BaseModel):
     password: str = Field(min_length=12, max_length=128, repr=False)
 
 
+class ReminderSettings(BaseModel):
+    days: list[Literal[1, 3, 7, 14]] = Field(max_length=4)
+
+
 class Subscription(BaseModel):
     cities: list[Literal["moscow", "spb", "online"]] = Field(min_length=1, max_length=3)
     services: list[Literal["conference", "local"]] = Field(min_length=1, max_length=2)
@@ -102,8 +109,11 @@ class SourceInput(SourceSpec):
     eventCountry: str = Field(default="", max_length=120)
 
 
-class Confirmation(BaseModel):
+class CardRevision(BaseModel):
     revision: str = Field(max_length=128)
+
+
+class Confirmation(CardRevision):
     confirmed: bool
 
 
@@ -166,6 +176,7 @@ def create_service(config=None):
             ):
                 raise RuntimeError("Build the frontend before starting production")
             app.state.db = db
+            app.state.config = config
             app.state.identity = Identity(db, config)
             app.state.planning = Planning(db, app.state.identity)
             app.state.overview = Overview(db, app.state.planning)
@@ -197,10 +208,11 @@ def create_service(config=None):
             origin = request.headers.get("origin")
             if origin and origin not in allowed:
                 return JSONResponse({"detail": "Недопустимый источник запроса"}, 403)
+            limit = MAX_FILE if request.url.path.startswith('/api/imports/') else 262144
             length, chunks = 0, []
             async for chunk in request.stream():
                 length += len(chunk)
-                if length > 262144:
+                if length > limit:
                     return JSONResponse({"detail": "Слишком большой запрос"}, 413)
                 chunks.append(chunk)
             request._body = b"".join(chunks)
@@ -352,6 +364,25 @@ def create_service(config=None):
         response.delete_cookie("media_session", path="/")
         return {"ok": True}
 
+    def card_brief(entry, actor):
+        info = public_brief(app.state.db, config, entry) or brief_notice(app.state.db, config, entry)
+        if actor["role"] in ("editor", "admin") and (
+            info.get("aiDescription") or info.get("aiStatus") == "rejected"
+        ):
+            info["aiRefresh"] = refresh_request(app.state.db, config, entry).get("status", "available")
+        return info
+
+    @app.post("/api/imports/{kind}/preview")
+    def preview_import(kind: str, request: Request, data: bytes = Body(media_type="application/octet-stream")):
+        return import_document(app, editor(request), data, kind)
+
+    @app.post("/api/imports/{kind}/apply")
+    def apply_import(kind: str, request: Request, data: bytes = Body(media_type="application/octet-stream")):
+        return import_document(
+            app, editor(request), data, kind,
+            request.headers.get("if-match", ""), request.headers.get("x-selected-rows", "")
+        )
+
     @app.get("/api/events")
     def events(request: Request):
         actor = user(request)
@@ -373,6 +404,7 @@ def create_service(config=None):
                 date = seed["dateRaw"].strip()
                 registry[row["event_id"]] = {
                     "seriesId": row["series_id"],
+                    "registryCountry": seed.get("country", ""),
                     "editionId": row["id"],
                     "announcement": announcements.get(row["id"]),
                     "extraction": extractions.get(row["id"]),
@@ -388,16 +420,15 @@ def create_service(config=None):
                         else None
                     ),
                 }
+        at = now()
         return {
-            "publicationPeriods": periods(now(), config.catalog_year),
+            "publicationPeriods": periods(at, config.catalog_year),
             "entries": [
                 {
-                    **public_entry(e),
+                    **public_entry(e, at),
+                    "deadline": deadline_info(e, at),
                     **registry.get(e.id, {}),
-                    **(
-                        public_brief(app.state.db, config, e)
-                        or brief_notice(app.state.db, config, e)
-                    ),
+                    **card_brief(e, actor),
                     "revision": revision(e.model_dump()),
                     "manualConfirmation": confirmed(e, confirmations),
                 }
@@ -468,23 +499,48 @@ def create_service(config=None):
                 ]
             }
 
+    def current_card(event_id, value):
+        entry = next(
+            (
+                e
+                for e in app.state.planning.entries(include_undated=True)
+                if e.id == event_id
+            ),
+            None,
+        )
+        if entry is None:
+            raise HTTPException(404, "Мероприятие не найдено")
+        if revision(entry.model_dump()) != value.revision:
+            raise HTTPException(409, "Карточка изменилась. Обновите данные.")
+        return entry
+
+    @app.post("/api/events/{event_id}/brief", status_code=202)
+    def refresh_brief(event_id: str, value: CardRevision, request: Request):
+        actor = editor(request)
+        db = app.state.db
+        with db.connect() as conn:
+            db.lock(conn, 20261211)
+            entry = current_card(event_id, value)
+            if not card_brief(entry, actor).get("aiRefresh"):
+                raise HTTPException(409, "Для этой карточки повторная генерация недоступна.")
+            job = refresh_request(db, config, entry)
+            if job.get("status") == "pending":
+                return {"status": "pending"}
+            if job.get("after", "") > stamp():
+                raise HTTPException(429, "Обновлять справку можно раз в час.")
+            db.setting("brief-refresh:" + event_id, {
+                "status": "pending", "fingerprint": brief_fingerprint(config, entry),
+                "after": (now() + timedelta(hours=1)).isoformat(),
+            })
+            app.state.identity.audit(actor["id"], "event.refresh_brief", event_id)
+            return {"status": "pending"}
+
     @app.put("/api/events/{event_id}/confirmation")
     def confirm_event(event_id: str, value: Confirmation, request: Request):
         actor = editor(request)
         with app.state.db.connect() as conn:
             app.state.db.lock(conn, 20261211)
-            entry = next(
-                (
-                    e
-                    for e in app.state.planning.entries(include_undated=True)
-                    if e.id == event_id
-                ),
-                None,
-            )
-            if entry is None:
-                raise HTTPException(404, "Мероприятие не найдено")
-            if revision(entry.model_dump()) != value.revision:
-                raise HTTPException(409, "Карточка изменилась. Обновите данные.")
+            entry = current_card(event_id, value)
             records = app.state.db.get_setting("event-confirmations", {})
             if value.confirmed:
                 records[event_id] = dict(
@@ -570,7 +626,18 @@ def create_service(config=None):
 
     @app.get("/api/me/state")
     def state(request: Request):
-        return app.state.planning.state(user(request)["id"])
+        uid = user(request)["id"]
+        return {
+            **app.state.planning.state(uid),
+            "reminderDays": app.state.db.get_setting("registration-days:" + uid, [14, 7, 3, 1]),
+        }
+
+    @app.put("/api/me/registration-reminders")
+    def reminder_settings(value: ReminderSettings, request: Request):
+        uid = user(request)["id"]
+        days = sorted(set(value.days), reverse=True)
+        app.state.db.setting("registration-days:" + uid, days)
+        return {"reminderDays": days}
 
     @app.put("/api/me/plans/{event_id}")
     def plan(event_id: str, value: PlanInput, request: Request):
@@ -907,8 +974,8 @@ def create_service(config=None):
             app.state.db.lock(conn)
             app.state.db.lock(conn, 20261221)
             conn.execute(
-                "DELETE FROM settings WHERE key IN (?,?)",
-                ("google:" + user_id, "google-oauth:" + user_id),
+                "DELETE FROM settings WHERE key IN (?,?,?)",
+                ("google:" + user_id, "google-oauth:" + user_id, "registration-days:" + user_id),
             )
             conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
             conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
@@ -997,6 +1064,21 @@ def create_service(config=None):
             StaticFiles(directory=dist / "assets", check_dir=False),
             name="assets",
         )
+
+        @app.get("/{asset_name}")
+        def pwa_file(asset_name: str):
+            files = {
+                "manifest.webmanifest": "application/manifest+json",
+                "sw.js": "text/javascript",
+                "offline.html": "text/html",
+                "offline.css": "text/css",
+                "apple-touch-icon.png": "image/png",
+                "icon-192.png": "image/png",
+                "icon-512.png": "image/png",
+            }
+            if asset_name not in files or not (dist / asset_name).is_file():
+                raise HTTPException(404)
+            return FileResponse(dist / asset_name, media_type=files[asset_name])
 
         @app.get("/", response_class=HTMLResponse)
         def index():

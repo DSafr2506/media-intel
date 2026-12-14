@@ -1,3 +1,5 @@
+import { Filters, Install, TabIcon } from "./Mobile";
+import { ImportDialog } from "./ImportDialog";
 import { useEffect, useState, type FormEvent } from "react";
 import type { LocalEntry } from "../domain/local-events";
 import {
@@ -14,6 +16,9 @@ import { Connections } from "./Connections";
 import { EntryHistory } from "./EntryHistory";
 import { Comparison } from "./Comparison";
 import { Administration } from "./Administration";
+import { GeographyBadge, GeographyFilter, online, region, type Region } from "./Geography";
+import { DeadlineBadge, DeadlinePanel, ReminderSettings, type Deadline } from "./Deadlines";
+import { EventSummary } from "./EventSummary";
 import "./product.css";
 
 import { discoveryReasons } from "./verificationReport";
@@ -73,6 +78,7 @@ export interface Plan {
   revision: number;
 }
 export interface State {
+  reminderDays?: number[];
   plans: Plan[];
   teamNotes: { event_id: string; name: string; note: string }[];
   telegram: {
@@ -87,7 +93,7 @@ export interface State {
     results: { id: string; status: string; overlap: boolean }[];
   } | null;
 }
-export type LiveEntry = LocalEntry & { revision: string; manualConfirmation?: { name: string; at: string } | null; aiDescription?: string; aiDescriptionModel?: string; aiQuestion?: string; aiQuote?: string; aiStatus?: "disabled" | "no_source" | "rejected" | "pending" | "retry"; aiRetryAt?: string };
+export type LiveEntry = LocalEntry & { deadline?: Deadline | null; registryCountry?: string; revision: string; manualConfirmation?: { name: string; at: string } | null; aiDescription?: string; aiRefresh?: "pending" | "failed" | "ready" | "available"; aiDescriptionModel?: string; aiQuestion?: string; aiQuote?: string; aiStatus?: "disabled" | "no_source" | "rejected" | "pending" | "retry"; aiRetryAt?: string };
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Не удалось выполнить действие";
 
@@ -267,18 +273,25 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
   );
 }
 
-function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
+type WorkspaceProps =
+  | { user: User; onLogout: () => void; preview?: never }
+  | { preview: LiveEntry[]; user?: never; onLogout?: never };
+
+export function Workspace({ user, onLogout, preview }: WorkspaceProps) {
   const [view, setView] = useState<
     "conference" | "local" | "plan" | "settings" | "overview"
   >(
-    new URLSearchParams(window.location.search).has("google")
+    !preview && new URLSearchParams(window.location.search).has("google")
       ? "settings"
       : "conference",
   );
   const [periods, setPeriods] = useState<Periods>();
+  const [importing, setImporting] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [entries, setEntries] = useState<LiveEntry[]>([]),
+  const [entries, setEntries] = useState<LiveEntry[]>(preview ?? []),
     [state, setState] = useState<State | null>(null);
+  const [area, setArea] = useState<Region | "all">("all");
+  const [remote, setRemote] = useState(false);
   const [query, setQuery] = useState(""),
     [city, setCity] = useState("all"),
     [topic, setTopic] = useState("");
@@ -286,8 +299,9 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     [mode, setMode] = useState<"list" | "calendar">("list");
   const [selected, setSelected] = useState<LiveEntry | null>(null);
   const [error, setError] = useState(""),
-    [loading, setLoading] = useState(true),
+    [loading, setLoading] = useState(!preview),
     [updated, setUpdated] = useState("");
+  const [onlineNow, setOnlineNow] = useState(navigator.onLine);
   async function refresh() {
     try {
       const [catalog, personal] = await Promise.all([
@@ -300,19 +314,29 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
       setUpdated(new Date().toLocaleTimeString("ru-RU"));
       setError("");
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onLogout();
+      if (error instanceof ApiError && error.status === 401) onLogout?.();
       else setError(message(error));
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => {
+    const connection = () => setOnlineNow(navigator.onLine);
+    window.addEventListener("online", connection);
+    window.addEventListener("offline", connection);
+    return () => {
+      window.removeEventListener("online", connection);
+      window.removeEventListener("offline", connection);
+    };
+  }, []);
+  useEffect(() => {
+    if (preview || !onlineNow) return;
     void refresh();
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
     }, 5000);
     return () => clearInterval(timer);
-  }, []);
+  }, [onlineNow]);
   useEffect(() => {
     if (!selected) return;
     const close = (e: KeyboardEvent) => {
@@ -322,10 +346,14 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     return () => window.removeEventListener("keydown", close);
   }, [selected]);
   function navigate(value: typeof view) {
+    window.scrollTo(0, 0);
+    setMode("list");
     setView(value);
     setSelected(null);
     setQuery("");
     setTopic("");
+    setArea("all");
+    setRemote(false);
     setCity(value === "local" ? "moscow" : "all");
     setOnlyVerified(value === "local");
   }
@@ -336,11 +364,13 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         (view === "plan"
           ? plan && plan.decision !== "none"
           : entry.service === view) &&
+        (area === "all" || region(entry) === area) &&
+        (!remote || online(entry)) &&
         (city === "all" || city === entry.city) &&
         (!topic || entry.topics.includes(topic)) &&
         (!onlyVerified || entry.verificationStatus === "verified" || !!entry.manualConfirmation) &&
         (!query ||
-          `${entry.title} ${entry.description ?? ""} ${entry.address}`
+          `${entry.title} ${entry.aiDescription ?? ""} ${entry.description ?? ""} ${entry.address} ${cityLabel(entry)} ${entry.country || entry.registryCountry || ""}`
             .toLocaleLowerCase()
             .includes(query.toLocaleLowerCase()))
       );
@@ -354,9 +384,10 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   return (
     <div className="product">
       <aside className="product-sidebar">
-        <a className="product-wordmark" href="/">
+        <a className="product-wordmark" href="./">
           MEDIA INTEL
         </a>
+        <Install />
         <p className="small muted">Мероприятия команды</p>
         <nav aria-label="Разделы рабочего сервиса">
           {(
@@ -367,17 +398,18 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
               ["plan", "Мой план"],
               ["settings", "Настройки"],
             ] as const
-          ).map(([id, label]) => (
+          ).filter(([id]) => !preview || id === "conference" || id === "plan").map(([id, label]) => (
             <button
               key={id}
               aria-current={view === id ? "page" : undefined}
               onClick={() => navigate(id)}
             >
-              {label}
+              <TabIcon id={id} />
+              <span>{label}</span>
             </button>
           ))}
         </nav>
-        <div className="product-account">
+        {user && <div className="product-account">
           <strong>{user.name}</strong>
           <span className="small muted">
             {user.role === "admin"
@@ -399,9 +431,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           >
             Выйти
           </button>
-        </div>
+        </div>}
       </aside>
       <main className="product-main">
+        {!onlineNow && <p role="status" className="offline-banner">Нет сети. Обновление и сохранение недоступны.</p>}
+        {preview && <p className="notice">Демо · Реестр 2027 года. Даты и места предварительные. План доступен до обновления страницы. Публикации и синхронизация доступны в командном сервисе.</p>}
         {document.documentElement.dataset.environment === "test" && (
           <p className="notice">
             Тестовая среда · данные для проверки интерфейса
@@ -432,7 +466,9 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             </p>
           </div>
           <div className="publication-actions">
-            {["conference", "local", "overview"].includes(view) && (
+            {user && user.role !== "member" && view === "conference" &&
+              <button className="btn" onClick={() => setImporting(true)}>Загрузить мероприятия</button>}
+            {!preview && ["conference", "local", "overview"].includes(view) && (
               <button className="btn primary" disabled={!periods} onClick={() => setPublishing(true)}>
                 Создать публикацию
               </button>
@@ -448,6 +484,8 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             </button>
           </div>
         )}
+        {!preview && state && <DeadlinePanel entries={entries} state={state}
+          overview={view === "overview"} open={setSelected} />}
         {view === "overview" ? (
           <Overview
             onOpen={(id) =>
@@ -456,8 +494,9 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           />
         ) : view === "settings" ? (
           <>
+            {state?.reminderDays && <ReminderSettings days={state.reminderDays} refresh={refresh} />}
             <Connections state={state} refresh={refresh} />
-            {user.role !== "member" && (
+            {user && user.role !== "member" && (
               <Administration user={user} entries={entries} refresh={refresh} />
             )}
           </>
@@ -473,44 +512,59 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                   placeholder="Название, тема или место"
                 />
               </label>
-              <label>
-                Город
-                <select
-                  aria-label="Город"
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                >
-                  <option value="all">Все города</option>
-                  {Object.entries(CITY_LABELS).map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Направление
-                <select
-                  aria-label="Направление"
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                >
-                  <option value="">Все направления</option>
-                  {TOPICS.map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={onlyVerified}
-                  onChange={(e) => setOnlyVerified(e.target.checked)}
-                />
-                Проверенные
-              </label>
+              <Filters results={visible.length}
+                count={[area !== "all", city !== "all", topic, remote, onlyVerified].filter(Boolean).length}
+                reset={() => {
+                  setArea("all");
+                  setCity("all");
+                  setTopic("");
+                  setRemote(false);
+                  setOnlyVerified(false);
+                }}>
+                <GeographyFilter value={area} change={setArea} />
+                <label>
+                  Город
+                  <select
+                    aria-label="Город"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                  >
+                    <option value="all">Все города</option>
+                    {Object.entries(CITY_LABELS).filter(([id]) => id !== "online").map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Направление
+                  <select
+                    aria-label="Направление"
+                    value={topic}
+                    onChange={(e) => setTopic(e.target.value)}
+                  >
+                    <option value="">Все направления</option>
+                    {TOPICS.map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="checkbox-label">
+                  <input type="checkbox" checked={remote} onChange={e => setRemote(e.target.checked)} />
+                  Можно онлайн
+                </label>
+                {!preview && <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={onlyVerified}
+                    onChange={(e) => setOnlyVerified(e.target.checked)}
+                  />
+                  Проверенные
+                </label>}
+              </Filters>
             </section>
             <div className="product-results">
               <span>{visible.length} мероприятий</span>
@@ -552,7 +606,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                   return (
                     <button
                       key={entry.id}
-                      className="product-event"
+                      className="product-event" data-area={region(entry)}
                       onClick={() => setSelected(entry)}
                     >
                       <div className="product-event-date">
@@ -573,8 +627,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                             entry.cityLabel ??
                             "Город уточняется"}
                         </span>
+                        <GeographyBadge entry={entry} />
                         <h2>{entry.title}</h2>
                         <p className="muted small">{entryWhen(entry)}</p>
+                        <DeadlineBadge entry={entry} />
+                        <EventSummary entry={entry} />
                         {plan?.decision === "going" && (
                           <span className="product-tag">Планирую участие</span>
                         )}
@@ -607,13 +664,18 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           </>
         )}
       </main>
+      {importing && <ImportDialog refresh={refresh} close={() => setImporting(false)} />}
       {publishing && periods && (
         <Publication entries={entries} periods={periods} initial={view === "local" ? "local" : "conference"}
           close={() => setPublishing(false)} />
       )}
       {selected && (
         <EventDialog
-          canConfirm={user.role === "admin" || user.role === "editor"}
+          canConfirm={user?.role === "admin" || user?.role === "editor"}
+          savePreview={preview ? plan => setState(previous => ({
+            teamNotes: [], telegram: null, devices: [],
+            plans: [...(previous?.plans ?? []).filter(p => p.event_id !== plan.event_id), plan],
+          })) : undefined}
           entry={entries.find(e => e.id === selected.id) ?? selected}
           plan={state?.plans.find((p) => p.event_id === selected.id)}
           teamNotes={
@@ -635,17 +697,23 @@ function Calendar({
   open: (entry: LiveEntry) => void;
 }) {
   const [month, setMonth] = useState(() => {
-    const date = new Date();
+    const first = entries.find(e => e.start)?.start;
+    const date = first ? new Date(first.slice(0, 7) + "-01T12:00") : new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
   const year = month.getFullYear(),
     number = month.getMonth();
   const offset = (new Date(year, number, 1).getDay() + 6) % 7;
   const length = new Date(year, number + 1, 0).getDate();
-  const dateKey = (date: Date, zone?: string) =>
-    new Intl.DateTimeFormat("sv-SE", { timeZone: zone || "Europe/Moscow" }).format(
-      date,
-    );
+  const dates = entries.flatMap(entry => {
+    if (!entry.start || !entry.end) return [];
+    const formatter = new Intl.DateTimeFormat("sv-SE", { timeZone: entry.eventZone || "Europe/Moscow" });
+    return [{
+      entry,
+      start: formatter.format(new Date(entry.start)),
+      end: formatter.format(new Date(Date.parse(entry.end) - 1)),
+    }];
+  });
   return (
     <section aria-label="Календарь мероприятий">
       <div className="product-results">
@@ -679,34 +747,32 @@ function Calendar({
         ))}
         {Array.from({ length }, (_, i) => {
           const key = `${year}-${String(number + 1).padStart(2, "0")}-${String(i + 1).padStart(2, "0")}`;
-          const day = entries.filter(
-            (entry) =>
-              entry.start &&
-              entry.end &&
-              dateKey(new Date(entry.start), entry.eventZone) <= key &&
-              dateKey(new Date(Date.parse(entry.end) - 1), entry.eventZone) >= key,
-          );
+          const day = dates.filter(d => d.start <= key && d.end >= key).map(d => d.entry);
           return (
-            <div className="product-calendar-day" key={key}>
-              <span>{i + 1}</span>
+            <div className="product-calendar-day" data-empty={!day.length} key={key}>
+              <span>{i + 1}<span className="day-label"> · {new Date(year, number, i + 1)
+                .toLocaleDateString("ru-RU", { weekday: "long" })}</span></span>
               {day.map((entry) => (
-                <button key={entry.id} onClick={() => open(entry)}>
+                <button key={entry.id} data-area={region(entry)} onClick={() => open(entry)}>
+                  <GeographyBadge entry={entry} />
                   {entry.title}
                 </button>
               ))}
             </div>
           );
         })}
+        <p className="empty-month">В этом месяце событий нет.</p>
       </div>
       <p className="small muted">
         Без точной даты: {entries.filter((e) => !e.start).length}. Эти события
-        доступны в списке. Время календаря — Москва.
+        доступны в списке. Даты указаны по местному времени мероприятия.
       </p>
     </section>
   );
 }
 
 function EventDialog({
+  savePreview,
   canConfirm,
   entry,
   plan,
@@ -716,11 +782,13 @@ function EventDialog({
 }: {
   entry: LiveEntry;
   canConfirm: boolean;
+  savePreview?: (plan: Plan) => void;
   plan?: Plan;
   teamNotes: State["teamNotes"];
   close: () => void;
   refresh: () => Promise<void>;
 }) {
+  const [briefError, setBriefError] = useState("");
   const [note, setNote] = useState(plan?.note ?? ""),
     [decision, setDecision] = useState<Plan["decision"]>(
       plan?.decision ?? "saved",
@@ -749,6 +817,11 @@ function EventDialog({
     setBusy(true);
     setError("");
     try {
+      if (savePreview) {
+        savePreview({ event_id: entry.id, decision, note, visibility: "private", revision: baseRevision + 1 });
+        close();
+        return;
+      }
       await request(
         "me/plans/" + encodeURIComponent(entry.id),
         { decision, note, visibility, revision: baseRevision },
@@ -781,9 +854,12 @@ function EventDialog({
           Закрыть
         </button>
       </div>
+      <GeographyBadge entry={entry} />
       <h2 id="event-title">{entry.title}</h2>
+      <DeadlineBadge entry={entry} detail />
       <p>{entryWhen(entry)}</p>
       <p>{[entry.country, cityLabel(entry), entry.address].filter(Boolean).join(" · ")}</p>
+      {!entry.country && entry.registryCountry && <p className="small muted">Страна по реестру · {entry.registryCountry}</p>}
       {entry.organizer && <p>Организатор · {entry.organizer}</p>}
       {entry.attendanceMode && <p>Участие · {({offline: "Очно", online: "Онлайн", hybrid: "Очно и онлайн"})[entry.attendanceMode]}</p>}
       <p className="notice">
@@ -791,6 +867,49 @@ function EventDialog({
         {entry.checkedAt &&
           ` · ${new Date(entry.checkedAt).toLocaleString("ru-RU")}`}
       </p>
+      {entry.aiStatus && (
+        <p className="small muted" role="status">
+          {({
+            disabled: "ИИ отключён.",
+            no_source: "В проверенном анонсе не хватает сведений для краткой справки.",
+            rejected: "Справка не прошла проверку по источнику. Показываем только данные карточки.",
+            pending: "Готовим справку по анонсу организатора.",
+            retry: "Справка пока недоступна. Сервис повторит запрос автоматически.",
+          })[entry.aiStatus]}
+          {entry.aiRetryAt && ` Следующая попытка после ${new Date(entry.aiRetryAt).toLocaleString("ru-RU")}.`}
+        </p>
+      )}
+      {entry.aiDescription && (
+        <section className="notice">
+          <strong>ИИ-справка</strong>
+          <p>{entry.aiDescription}</p>
+          {entry.aiQuestion && <p><strong>Обсудить в команде</strong> · {entry.aiQuestion}</p>}
+          <details>
+            <summary>На чём основана справка</summary>
+            {entry.aiQuote && <blockquote>{entry.aiQuote}</blockquote>}
+            <p className="small muted">Модель · {entry.aiDescriptionModel}</p>
+          </details>
+        </section>
+      )}
+      {!entry.aiDescription && <EventSummary entry={entry} />}
+      {entry.description && (entry.aiDescription || entry.description.length > 350 || ["cancelled", "disputed"].includes(entry.status)) && (
+        <details><summary>{entry.sourceOfficial ? "Описание организатора" : "Описание из реестра"}</summary><p>{entry.description}</p></details>
+      )}
+      {canConfirm && entry.aiRefresh && <div>
+        <button className="btn" type="button" disabled={busy || entry.aiRefresh === "pending"}
+          onClick={async () => {
+            setBusy(true);
+            setBriefError("");
+            try {
+              await request("events/" + encodeURIComponent(entry.id) + "/brief", {revision: entry.revision});
+              await refresh();
+            } catch (e) { setBriefError(message(e)); } finally { setBusy(false); }
+          }}>
+          {entry.aiRefresh === "pending" ? "Справка в очереди…" : "Обновить ИИ-справку"}
+        </button>
+        {entry.aiRefresh === "failed" && <p role="status">Новый текст не прошёл проверку или недоступен.</p>}
+        {briefError && <p role="alert">{briefError}</p>}
+      </div>}
       {entry.verificationIssues && entry.verificationIssues.length > 1 &&
         ["pending", "disputed"].includes(entry.verificationStatus || "") && (
         <details>
@@ -850,32 +969,7 @@ function EventDialog({
         </details>
       )}
       <ExtractionDetails entry={entry} />
-      <EntryHistory key={entry.revision} id={entry.id} />
-      {entry.aiStatus && (
-        <p className="small muted" role="status">
-          {({
-            disabled: "ИИ отключён. В карточке доступны сведения организатора.",
-            no_source: "В проверенном анонсе не хватает сведений для краткой справки.",
-            rejected: "Справка не прошла проверку по источнику. Показываем только данные карточки.",
-            pending: "Готовим справку по анонсу организатора.",
-            retry: "Справка пока недоступна. Сервис повторит запрос автоматически.",
-          })[entry.aiStatus]}
-          {entry.aiRetryAt && ` Следующая попытка после ${new Date(entry.aiRetryAt).toLocaleString("ru-RU")}.`}
-        </p>
-      )}
-      {entry.aiDescription && (
-        <section className="notice">
-          <strong>Кратко о мероприятии</strong>
-          <p>{entry.aiDescription}</p>
-          {entry.aiQuestion && <p><strong>Обсудить в команде</strong> · {entry.aiQuestion}</p>}
-          <details>
-            <summary>На чём основана справка</summary>
-            {entry.aiQuote && <blockquote>{entry.aiQuote}</blockquote>}
-            <p className="small muted">Модель · {entry.aiDescriptionModel}</p>
-          </details>
-        </section>
-      )}
-      {entry.description && <details><summary>Описание из первоисточника</summary><p>{entry.description}</p></details>}
+      {!savePreview && <EntryHistory key={entry.revision} id={entry.id} />}
       <div className="row">
         {safe(entry.sourceUrl) && (
           <a
@@ -898,7 +992,7 @@ function EventDialog({
           </a>
         )}
       </div>
-      <details>
+      {!savePreview && <details>
         <summary>Подтверждения из источника</summary>
         {Object.entries(entry.evidence)
           .filter(([key]) => ["date", "location", "status"].includes(key))
@@ -917,7 +1011,7 @@ function EventDialog({
                 </blockquote>
               ),
           )}
-      </details>
+      </details>}
       <form onSubmit={save}>
         <h3>Мой план</h3>
         <label>
@@ -932,10 +1026,10 @@ function EventDialog({
             <option value="none">Убрать из плана</option>
           </select>
         </label>
-        <p className="small muted">
+        {!savePreview && <p className="small muted">
           В календарное подключение попадает запланированное участие с
           подтверждёнными сведениями.
-        </p>
+        </p>}
         <label>
           Заметка
           <textarea
@@ -946,7 +1040,7 @@ function EventDialog({
             rows={4}
           />
         </label>
-        <label>
+        {!savePreview && <label>
           Видимость заметки
           <select
             aria-label="Видимость заметки"
@@ -958,7 +1052,7 @@ function EventDialog({
             <option value="private">Только мне</option>
             <option value="team">Команде</option>
           </select>
-        </label>
+        </label>}
         {error && (
           <p className="notice error" role="alert">
             {error} Текст оставлен в форме.

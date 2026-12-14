@@ -215,3 +215,19 @@ def test_structured_editions_keep_descriptions_and_distinct_year_ids():
     first, second = parsed(2027), parsed(2028)
     assert first.id != second.id
     assert first.description == "Практические доклады о машинном обучении."
+
+
+def test_deadline_changes_keep_local_event_identity(catalog, monkeypatch):
+    source = {"url": "https://example.org/event", "official": True}
+    collector = Collector(catalog, Config(catalog_year=2026), NotificationQueue(catalog))
+    for day in (15, 17):
+        def fetch(url, *, guard):
+            if url.endswith("robots.txt"):
+                return "User-agent: *\nAllow: /", url
+            return html() + f"<p>AI Meetup. Регистрация до {day} декабря 2026</p>", url
+        monkeypatch.setattr("backend.service.collection.fetch_page", fetch)
+        collector.run(source)
+        item, = catalog.rows("entries")
+        assert item["registrationDeadline"] == f"2026-12-{day}"
+    with catalog.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) n FROM event_revisions").fetchone()["n"] == 2

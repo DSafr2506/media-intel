@@ -48,6 +48,7 @@ export const geography = {
   both: "Москва и Петербург",
   russia: "Россия",
   abroad: "За рубежом",
+  unknown: "География уточняется",
   online: "Можно онлайн",
 };
 export const sections = {

@@ -1,3 +1,4 @@
+import { GeographyBadge } from "./Geography";
 import { useEffect, useRef, useState } from "react";
 import { request } from "./api";
 import type { LiveEntry } from "./Product";
@@ -234,6 +235,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
                   >
                     {entry.title}
                   </button>
+                  <GeographyBadge entry={entry} />
                   {entry.aiDescription && <p>{entry.aiDescription}</p>}
                   <p className="small muted">
                     {entryWhen(entry)} ·{" "}
