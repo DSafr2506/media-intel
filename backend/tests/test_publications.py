@@ -238,8 +238,8 @@ def test_preliminary_undated_and_conflicting_entries_are_available():
 
 
 def test_manual_confirmation_requires_editor_and_expires_on_fact_change(
-    service_fixture,
-):  # noqa: F811
+    service_fixture,  # noqa: F811
+):
     client, db, identity, uid, config = service_fixture
     from backend.tests.test_service import member_client, PASSWORD
     from backend.service.confirmations import annotate
@@ -288,3 +288,40 @@ def test_manual_confirmation_requires_editor_and_expires_on_fact_change(
         x for x in client.get("/api/events").json()["entries"] if x["id"] == "real"
     )
     assert updated["manualConfirmation"] is None
+
+
+@pytest.mark.parametrize("country,city,seed,expected", [
+    ("  Russian  Federation ", "other", "", "russia"),
+    ("РФ", "other", "", "russia"),
+    ("", "moscow", "", "russia"),
+    ("", "other", "Россия", "russia"),
+    ("Китай", "other", "Россия", "abroad"),
+    ("", "online", "Канада", "abroad"),
+    ("Уточняется", "other", "", "unknown"),
+    ("", "online", "", "unknown"),
+    ("Китай", "spb", "", "unknown"),
+])
+def test_publication_regions(country, city, seed, expected):
+    from backend.service.publication_options import matches
+    event = entry().model_copy(update=dict(country=country, city=city, attendanceMode="hybrid"))
+    def selected(area):
+        return matches(event, CHOICE.model_copy(update=dict(geography=area, verifiedOnly=False)), AT, seed)
+    assert [a for a in ("russia", "abroad", "unknown") if selected(a)] == [expected]
+    assert selected("online")
+
+
+def test_date_only_registration():
+    from datetime import timedelta
+    from backend.app.deadlines import deadline_info
+    from backend.service.publication_options import matches
+    from backend.service.publication_text import card
+    event = entry(registrationDeadline="2026-12-10")
+    options = CHOICE.model_copy(update={"format": "reminder"})
+    assert matches(event, options, AT)
+    assert deadline_info(event, AT)["days"] == 1
+    assert "Регистрация до 10.12.2026\n" in card(event, 1, {}, options, AT, [])
+    assert not deadline_info(event, AT + timedelta(days=1))["closed"]
+    assert deadline_info(event, AT + timedelta(days=2))["closed"]
+    event.registrationDeadline = "2026-12-09T09:00:00+00:00"
+    assert not matches(event, options, AT)
+    assert "Регистрация завершена" in card(event, 1, {}, options, AT, [])

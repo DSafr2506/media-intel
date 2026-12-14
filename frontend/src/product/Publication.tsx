@@ -1,3 +1,5 @@
+import { DeadlineBadge } from "./Deadlines";
+import { GeographyBadge } from "./Geography";
 import { useEffect, useRef, useState } from "react";
 import {
   cityLabel,
@@ -781,7 +783,9 @@ export function Publication({
                       }}
                     />
                     <span>
+                  <GeographyBadge entry={e} />
                       {e.title}
+                      <DeadlineBadge entry={e} />
                       <small>
                         {entryWhen(e)} · {cityLabel(e)} · {e.manualConfirmation ? "Подтверждено вручную" : e.verificationStatus === "verified" ? "Проверено" : "Требует подтверждения"}
                         {selection?.clashes.includes(e.id)

@@ -83,7 +83,7 @@ class Response(BaseModel):
 SCHEMA = Response.model_json_schema()
 VERSION = "edition-2-" + digest(INSTRUCTIONS + json.dumps(SCHEMA, sort_keys=True))[:12]
 DEADLINE = re.compile(
-    r"deadline|submit|submission|early.?bird|registration (?:closes|until|by|opens)|при[её]м заяв|дедлайн|регистраци\w* (?:до|откры|закр)|подач\w* (?:стат|заяв)|截止",
+    r"deadline|submit|submission|early.?bird|register by|registration (?:closes|until|by|opens|ends|extended)|при[её]м заяв|дедлайн|окончание регистрации|регистраци\w* (?:участников )?(?:до|откры|закр|заверш|продлен)|подач\w* (?:стат|заяв)|截止",
     re.I,
 )
 BID = re.compile(
@@ -140,7 +140,7 @@ def matching(name, seed):
     )
 
 
-def direct_facts(body, seed, announcement):
+def direct_facts(body, seed, announcement, *, descriptions=None):
     """Preserve native JSON values, never convert a date-only value to Moscow time."""
     facts = []
 
@@ -168,6 +168,10 @@ def direct_facts(body, seed, announcement):
                 or not str(obj.get("startDate", "")).startswith(f"{seed.year}-")
             ):
                 continue
+            if descriptions is not None and isinstance(obj.get("description"), str):
+                visible = TextPage()
+                visible.feed(obj["description"][:12000])
+                descriptions.append(" ".join(visible.parts))
             prefix = f"script[{index}].event[{position}]."
             for field, key in (
                 ("title", "name"),

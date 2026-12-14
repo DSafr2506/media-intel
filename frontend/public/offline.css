@@ -1,0 +1,4 @@
+body { margin: 0; background: #f5f7f9; color: #182b36; font: 16px/1.5 system-ui; display: grid; min-height: 100vh; place-items: center; }
+main { max-width: 24rem; padding: 2rem; }
+img { border-radius: 16px; }
+a { display: inline-block; padding: .8rem 1rem; color: white; background: #115e60; border-radius: 10px; text-decoration: none; }

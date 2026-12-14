@@ -6,6 +6,7 @@ from urllib.parse import urlencode, urlsplit
 
 from fastapi import HTTPException
 
+from backend.app.deadlines import deadline_label, due_at
 from backend.app.catalog import MSK, parse_time, verification
 
 from .overview import clean, display_date
@@ -150,14 +151,15 @@ def card(e, number, brief, opt, at, speakers):
             ("🎟 " if icons else tr("Участие · ", "Admission · "))
             + ("Free" if en and price.lower() == "бесплатно" else price)
         )
-    if "deadline" in sections and e.registrationDeadline:
-        due = parse_time(e.registrationDeadline).astimezone(MSK)
+    if "deadline" in sections and e.registrationDeadline and status == "verified":
+        due = due_at(e)
+        label = deadline_label(e)
         lines.append(
             ("⏳ " if icons else "")
             + (
                 tr(
-                    f"Регистрация до {due:%d.%m.%Y %H:%M} МСК",
-                    f"Register by {due:%d.%m.%Y %H:%M} MSK",
+                    f"Регистрация до {label}",
+                    "Register by " + label.replace("МСК", "MSK"),
                 )
                 if due > at
                 else tr("Регистрация завершена", "Registration closed")

@@ -15,6 +15,7 @@ export async function request<T>(
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
   timeout = 15000,
+  selection?: { token: string; rows: number[] },
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -24,10 +25,11 @@ export async function request<T>(
       credentials: "same-origin",
       signal: controller.signal,
       headers: {
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(body !== undefined ? { "Content-Type": body instanceof Blob ? "application/octet-stream" : "application/json" } : {}),
+        ...(selection ? { "If-Match": selection.token, "X-Selected-Rows": selection.rows.join(",") } : {}),
         "X-CSRF-Token": csrf,
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: body instanceof Blob ? body : JSON.stringify(body) }),
     });
     const value = await response.json().catch(() => null);
     if (!response.ok) {

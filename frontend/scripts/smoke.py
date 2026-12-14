@@ -25,7 +25,7 @@ with sync_playwright() as p:
     page.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("request", lambda r: external.append(r.url) if not r.url.startswith(URL.rstrip("/")) and not r.url.startswith("data:") else None)
-    page.goto(URL)
+    page.goto(URL + "?scenario=legacy")
     page.evaluate("localStorage.clear()")
     page.reload()
     main = page.get_by_role("main")

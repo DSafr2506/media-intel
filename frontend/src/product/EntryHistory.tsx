@@ -15,6 +15,7 @@ function change(entry: LocalEntry, before?: LocalEntry) {
   const changes = [];
   if (entry.start !== before.start || entry.end !== before.end || entry.allDay !== before.allDay)
     changes.push("даты или время");
+  if (entry.registrationDeadline !== before.registrationDeadline) changes.push("срок регистрации");
   if (entry.address !== before.address || entry.cityLabel !== before.cityLabel)
     changes.push("место");
   if (entry.attendanceMode !== before.attendanceMode) changes.push("формат");
@@ -47,6 +48,9 @@ export function EntryHistory({ id }: { id: string }) {
           <div className="product-source" key={observedAt + index}>
             <strong>{change(entry, rows[index + 1]?.entry)}</strong>
             <p>{entryWhen(entry)} · {[cityLabel(entry), entry.address].filter(Boolean).join(", ")}</p>
+            {entry.registrationDeadline && <p>Регистрация до {entry.registrationDeadline.length === 10
+              ? entry.registrationDeadline.split("-").reverse().join(".")
+              : new Date(entry.registrationDeadline).toLocaleString("ru-RU", {timeZone:"Europe/Moscow"}) + " МСК"}</p>}
             <small>Записано {new Date(observedAt).toLocaleString("ru-RU")}</small>
           </div>
         ))}
