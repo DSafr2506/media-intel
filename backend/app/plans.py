@@ -21,7 +21,7 @@ def weekly_plan(entries, sub, day, now, public_url=''):
     begin = datetime.combine(monday, time.min, MSK)
     end = datetime.combine(until, time.min, MSK)
     eligible = [e for e in entries if verification(e, now)[0] == 'verified' and matches(e, sub)]
-    selected = sorted((e for e in eligible if parse_time(e.start) < end and parse_time(e.end) > begin), key=lambda e: (parse_time(e.start), e.title))
+    selected = sorted((e for e in eligible if parse_time(e.start) < end and parse_time(e.end) > max(begin, now)), key=lambda e: (parse_time(e.start), e.title))
     deadlines = sorted((e for e in eligible if e.registrationDeadline and due_at(e) > now
                         and (monday <= datetime.fromisoformat(e.registrationDeadline).date() < until
                              if len(e.registrationDeadline) == 10 else begin <= due_at(e) < end)), key=due_at)
@@ -47,7 +47,12 @@ def weekly_plan(entries, sub, day, now, public_url=''):
         lines += ['', 'Дедлайны регистрации на этой неделе']
         for e in deadlines:
             lines.append(f'{deadline_label(e)} · {e.title}\n{e.registrationUrl or e.sourceUrl}')
-    held = sum(1 for e in entries if matches(e, sub) and verification(e, now)[0] in {'pending', 'disputed', 'stale'})
+    held = sum(
+        1 for e in entries
+        if e.start and e.end and parse_time(e.start) < end
+        and parse_time(e.end) > max(begin, now) and matches(e, sub)
+        and verification(e, now)[0] in {'pending', 'disputed', 'stale'}
+    )
     if held:
         lines += ['', f'Не включено записей, требующих проверки: {held}. План может быть неполным.']
     lines += ['', 'Только сведения, прошедшие проверку.']

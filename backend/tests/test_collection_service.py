@@ -22,14 +22,14 @@ def catalog(tmp_path, monkeypatch):
     storage.close()
 
 
-def html(start="2026-12-20T10:00:00+03:00"):
+def html(start="2026-12-20T10:00:00+03:00", status="EventScheduled"):
     event = {
         "@type": "Event",
         "@id": "official-event",
         "name": "AI Meetup",
         "startDate": start,
         "endDate": "2026-12-20T13:00:00+03:00",
-        "eventStatus": "https://schema.org/EventScheduled",
+        "eventStatus": "https://schema.org/" + status,
         "url": "https://example.org/event",
         "location": {
             "@type": "Place",
@@ -70,13 +70,13 @@ def test_automatic_discovery_and_verified_publication(catalog, monkeypatch):
 
 
 def test_event_change_and_notification_commit_together(catalog, monkeypatch):
-    active = {"time": "2026-12-20T10:00:00+03:00"}
+    active = {"start": "2026-12-20T10:00:00+03:00"}
     monkeypatch.setattr(
         "backend.service.collection.fetch_page",
         lambda url, *, guard: (
             "User-agent: *\nAllow: /"
             if url.endswith("robots.txt")
-            else html(active["time"]),
+            else html(**active),
             url,
         ),
     )
@@ -96,15 +96,18 @@ def test_event_change_and_notification_commit_together(catalog, monkeypatch):
     source = {"url": "https://example.org/event", "official": True, "discover": False}
     collector.run(source)
     before = catalog.rows("entries")[0]
-    active["time"] = "2026-12-20T11:00:00+03:00"
+    active.update(start="2026-12-20T11:00:00+03:00", status="EventRescheduled")
 
-    def fail(*args):
+    def fail(db, conn, old, updated, version, at, **_):
+        queued_states.append(verification(updated, at)[0])
         raise RuntimeError("outbox unavailable")
 
-    monkeypatch.setattr(queue, "queue_change", fail)
+    queued_states = []
+    monkeypatch.setattr("backend.service.updates.queue_event_change", fail)
     with pytest.raises(ValueError):
         collector.run(source)
     assert catalog.rows("entries")[0] == before
+    assert queued_states == ["verified"]
     with catalog.connect() as conn:
         assert conn.execute("SELECT COUNT(*) n FROM outbox").fetchone()["n"] == 0
 

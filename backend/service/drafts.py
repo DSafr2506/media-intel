@@ -254,13 +254,15 @@ class DigestWorker:
             return
         try:
             briefs = generate_briefs(self.config, [p[0] for p in pending], self.db)
-        except ModelError:
-            # One provider outage must not exhaust the shared monthly allowance.
-            self.db.setting(
-                "brief-retry:" + model_identity(self.config),
-                {"after": (now() + timedelta(hours=6)).isoformat()},
-            )
-            return
+        except ModelError as error:
+            if error.code not in {"schema", "empty", "incomplete"}:
+                # One provider outage must not exhaust the shared monthly allowance.
+                self.db.setting(
+                    "brief-retry:" + model_identity(self.config),
+                    {"after": (now() + timedelta(hours=6)).isoformat()},
+                )
+                return
+            briefs = {}
         except (ValueError, TypeError, KeyError, IndexError):
             # A malformed batch must not block unrelated cards that follow it.
             briefs = {}

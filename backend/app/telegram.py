@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta
 import httpx
 from .catalog import Entry, MSK, current_time
 from .plans import matches, split_message, weekly_plan, week_bounds
@@ -10,7 +10,7 @@ class NotificationQueue:
     def __init__(self, db, allowed=(), now=current_time):
         self.db, self.allowed, self.now = db, {str(c) for c in allowed}, now
 
-    def queue(self, key, chat, text):
+    def queue(self, key, chat, text, *, context=None):
         with self.db.connect() as conn:
             for i, part in enumerate(split_message(text)):
                 conn.execute(
@@ -18,7 +18,7 @@ class NotificationQueue:
                     (
                         f"{key}:{i:04d}",
                         str(chat),
-                        json.dumps({"text": part}, ensure_ascii=False),
+                        json.dumps({**(context or {}), "text": part}, ensure_ascii=False),
                         self.now().isoformat(),
                     ),
                 )
@@ -206,7 +206,7 @@ class BotWorker(NotificationQueue):
             return
         for sub in self.db.rows("subscribers"):
             if sub["active"] and sub["chatId"] in self.allowed:
-                plan = weekly_plan(self.entries(), sub, monday, now, self.public_url)
+                plan = weekly_plan(self.weekly_entries(), sub, monday, now, self.public_url)
                 text = plan["text"]
                 if local.weekday() > 0:
                     text = (
@@ -214,6 +214,12 @@ class BotWorker(NotificationQueue):
                         + text
                     )
                 self.queue(f"weekly:{monday}:{sub['chatId']}", sub["chatId"], text)
+
+    def weekly_entries(self):
+        return self.entries()
+
+    def can_deliver(self, row, payload):
+        return True
 
     async def deliver(self):
         if not self.token:
@@ -224,6 +230,11 @@ class BotWorker(NotificationQueue):
                 (self.now().isoformat(),),
             ).fetchall()
         for row in rows:
+            payload = json.loads(row["payload"])
+            if not self.can_deliver(row, payload):
+                with self.db.connect() as conn:
+                    conn.execute("UPDATE outbox SET status='cancelled' WHERE id=? AND status='pending'",(row["id"],))
+                continue
             # Re-check /stop and administrator access immediately before sending scheduled messages.
             if row["id"].startswith(("weekly:", "change:")):
                 sub = next(
@@ -250,12 +261,12 @@ class BotWorker(NotificationQueue):
                 continue
             state, message_id, error, retry = "uncertain", None, "", None
             try:
-                payload = json.loads(row["payload"])
                 result = await self.api(
                     "sendMessage",
                     {
                         "chat_id": row["chat_id"],
                         "text": payload["text"],
+                        **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
                         "link_preview_options": {"is_disabled": True},
                     },
                 )

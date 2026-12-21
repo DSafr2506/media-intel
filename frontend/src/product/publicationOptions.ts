@@ -150,9 +150,9 @@ export function blocks(format: string) {
     "cta",
     "service",
   ];
-  if (format === "short") return ["count", "date", "place", "links"];
+  if (format === "short") return ["count", "date", "place", "summary", "deadline", "links"];
   if (["extended", "recommend", "single"].includes(format))
-    return [...base, "benefit", "topics", "audience", "speakers"];
+    return [...base, "benefit", "topics", "audience"];
   if (format === "reminder")
     return ["greeting", "date", "place", "deadline", "links", "cta"];
   return base;

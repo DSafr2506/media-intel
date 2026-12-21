@@ -276,3 +276,23 @@ def test_extraction_and_briefs_share_the_external_client_and_budget(api, monkeyp
         ModelGateway(config, db).extract(
             content, SourceSpec(url="https://example.org/meetup"), at
         )
+
+
+def test_nemotron_ultra_request(api, monkeypatch):
+    db, config = api
+    config = config.model_copy(
+        update={
+            "model_provider": "openai",
+            "model_name": "nvidia/nemotron-3-ultra-550b-a55b",
+            "model_url": "https://integrate.api.nvidia.com/v1",
+        }
+    )
+
+    def post(self, url, **kwargs):
+        assert url == "https://integrate.api.nvidia.com/v1/chat/completions"
+        assert kwargs["json"]["chat_template_kwargs"] == {"enable_thinking": False}
+        assert "enable_thinking" not in kwargs["json"]
+        return response(url)
+
+    monkeypatch.setattr(httpx.Client, "post", post)
+    assert json.loads(complete(db, config)) == {"events": []}

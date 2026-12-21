@@ -122,11 +122,16 @@ def card(e, number, brief, opt, at, speakers):
         }.get(e.city, e.cityLabel)
         lines.append(
             ("📍 " if icons else "")
-            + clean(" · ".join(filter(None, [city, e.address])), 220)
+            + (clean(" · ".join(filter(None, [city, e.address])), 220) or tr("Город уточняется", "City to be announced"))
         )
     summary = english_summary(brief) if en else brief.get("aiDescription")
-    if "summary" in sections and summary:
-        lines.append(summary)
+    if "summary" in sections:
+        if summary:
+            lines.append(summary)
+        elif not en and e.description:
+            lines.append("По данным карточки · " + clean(e.description, 200 if opt.format == "short" else 450))
+        else:
+            lines.append(tr("Описание уточняется", "Description to be announced"))
     tags = [TOPICS[k] for k in e.topics if k in TOPICS]
     if "topics" in sections and tags:
         lines.append(tr("Темы", "Topics") + " · " + ", ".join(t[int(en)] for t in tags))
@@ -165,13 +170,13 @@ def card(e, number, brief, opt, at, speakers):
                 else tr("Регистрация завершена", "Registration closed")
             )
         )
+    elif "deadline" in sections and e.service == "conference":
+        lines.append(tr("Срок регистрации уточняется", "Registration deadline to be confirmed"))
     if "links" in sections:
-        if (
-            e.registrationUrl.startswith("https://")
-            and e.registrationUrl != e.sourceUrl
-        ):
+        if e.registrationUrl.startswith("https://"):
             lines.append(tr("Регистрация", "Register") + " — " + e.registrationUrl)
-        lines.append(tr("Программа", "Program") + " — " + e.sourceUrl)
+        if e.sourceUrl.startswith("https://") and e.sourceUrl != e.registrationUrl:
+            lines.append(tr("Программа", "Program") + " — " + e.sourceUrl)
     if "calendar" in sections and e.start and e.end and status == "verified":
         lines.append(
             tr("В Google Календарь", "Add to Google Calendar")

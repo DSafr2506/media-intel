@@ -56,6 +56,7 @@ export interface LocalEntry {
   isDemo: boolean;
   extraction?: {
     status: string;
+    error?: string;
     facts: { field: string; value: string; quote: string; method: string; page?: number; path?: string }[];
     rejected: number;
     attempts: { model?: string; cached: boolean }[];

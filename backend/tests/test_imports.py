@@ -139,3 +139,151 @@ def test_access(team):
         assert upload(member, "xlsx", BOOK, "x").status_code == 403
     client.headers.pop("X-CSRF-Token")
     assert upload(client, "xlsx", BOOK).status_code == 403
+
+
+def batch_path(client):
+    url = "/api/imports/batches"
+    headers = {"Idempotency-Key": "test-key"}
+    response = client.post(url, headers=headers)
+    assert response.status_code == 201
+    assert client.post(url, headers=headers).json() == response.json()
+    return url + "/" + response.json()["batchId"]
+
+
+def send_document(client, path, filename, data):
+    return client.post(
+        path + "/files",
+        content=data,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Filename": filename,
+        },
+    )
+
+
+def test_batch_parallel_partial_and_apply(team, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from time import sleep
+    from backend.service import import_queue
+
+    client, db, _, _ = team
+    path = batch_path(client)
+    original = import_queue.read
+    barrier = Barrier(2, timeout=10)
+
+    def parallel(data, kind, **kwargs):
+        if kind in ("csv", "xlsx"):
+            barrier.wait()
+        return original(data, kind, **kwargs)
+
+    monkeypatch.setattr(import_queue, "read", parallel)
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(
+            pool.map(
+                lambda f: send_document(client, path, *f),
+                [
+                    ("list.xlsx", BOOK),
+                    ("more.csv", "Название;Год\nExample Special;2027".encode()),
+                ],
+            )
+        )
+    assert all(r.status_code == 202 for r in responses)
+    assert send_document(client, path, "copy.xlsx", BOOK).json()["duplicate"]
+    assert send_document(client, path, "bad.pdf", b"broken").status_code == 202
+    assert client.get(path + "/preview").status_code == 409
+    assert client.post(path + "/process").status_code == 202
+    for _ in range(200):
+        batch = client.get(path).json()
+        if batch["status"] != "processing":
+            break
+        sleep(0.05)
+    assert batch["status"] == "partial", batch
+    assert sorted(d["rowsFound"] for d in batch["documents"]) == [0, 1, 213]
+    assert send_document(client, path, "late.txt", b"Late 2027").status_code == 409
+    preview = client.get(path + "/preview").json()
+    assert preview["counts"] == {"new": 186, "duplicate": 28}
+    assert not db.rows("entries")
+    headers = {"If-Match": preview["token"]}
+    selected = [r["index"] for r in preview["rows"] if r["status"] == "new"]
+    assert (
+        client.post(
+            path + "/apply", json=selected, headers={"If-Match": "stale"}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(path + "/apply", json=selected, headers=headers).json()["created"]
+        == 186
+    )
+    assert (
+        client.post(path + "/apply", json=selected, headers=headers).status_code == 409
+    )
+    assert len(db.rows("entries")) == 186
+
+
+def test_batch_cancel_and_owner(team, monkeypatch):
+    from backend.service import import_queue
+    from threading import Event
+
+    client, db, identity, config = team
+    path = batch_path(client)
+    other = member_client(client, db, identity, config)
+    with other:
+        auth = other.post(
+            "/api/auth/login",
+            json={"email": "member@example.org", "password": PASSWORD},
+        )
+        other.headers["X-CSRF-Token"] = auth.json()["csrf"]
+        assert other.get(path).status_code == 403
+        with db.connect() as conn:
+            conn.execute("UPDATE users SET role='editor' WHERE role='member'")
+        assert other.get(path).status_code == 404
+        assert other.delete(path).status_code == 404
+    started, release = Event(), Event()
+    original = import_queue.read
+
+    def pause(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(import_queue, "read", pause)
+    try:
+        send_document(client, path, "one.txt", b"Forum 2027")
+        assert started.wait(5)
+        assert client.delete(path).status_code == 200
+    finally:
+        release.set()
+    assert client.get(path).status_code == 404
+    assert not db.rows("entries")
+
+
+def test_batch_limits_expiry_and_cleanup(team):
+    from time import sleep
+
+    client, db, _, _ = team
+    path = batch_path(client)
+    for i in range(10):
+        data = "Название;Год\n" + "\n".join(
+            f"Event {i} part {j};2027" for j in range(250)
+        )
+        assert send_document(client, path, f"{i}.csv", data.encode()).status_code == 202
+    assert send_document(client, path, "extra.txt", b"Extra 2027").status_code == 422
+    client.post(path + "/process")
+    for _ in range(200):
+        batch = client.get(path).json()
+        if batch["status"] != "processing":
+            break
+        sleep(0.05)
+    assert batch["status"] == "partial"
+    assert sum(d["rowsFound"] for d in batch["documents"]) == 2000
+    assert sum(d["status"] == "failed" for d in batch["documents"]) == 2
+    assert len(client.get(path + "/preview").json()["rows"]) == 2000
+    with db.connect() as conn:
+        conn.execute("UPDATE import_batches SET expires_at='2000-01-01'")
+    assert client.get(path).status_code == 404
+    client.app.state.import_queue.cleanup()
+    with db.connect() as conn:
+        assert not conn.execute("SELECT id FROM import_candidates").fetchone()
+        assert not conn.execute("SELECT id FROM import_documents").fetchone()

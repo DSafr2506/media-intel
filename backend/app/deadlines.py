@@ -48,12 +48,13 @@ def parse_day(raw):
     return date(int(year), MONTHS[month.lower()[:3]], int(day))
 
 
-def extract_deadline(texts, start, zone):
+def extract_deadline(texts, start, zone, *, through=None):
     """Only call with official, edition-scoped text. Preserve the actual quote."""
     if not start:
         return None, {}
     local = ZoneInfo(zone) if zone else MSK
-    opening = parse_time(start).astimezone(local).date()
+    opening = date.fromisoformat(start) if len(start) == 10 else parse_time(start).astimezone(local).date()
+    closing = date.fromisoformat(through) if through else opening
     found = {}
     for text in texts:
         text = " ".join(text.split())
@@ -66,7 +67,7 @@ def extract_deadline(texts, start, zone):
                 continue
             try:
                 day = parse_day(match["day"])
-                if not 0 <= (opening - day).days <= 366:
+                if day > closing or (opening - day).days > 366:
                     continue
                 value = day.isoformat()
                 if match["clock"]:

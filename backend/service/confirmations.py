@@ -4,7 +4,10 @@ from .identity import digest
 
 
 def fingerprint(entry):
-    return digest(entry.model_dump_json(exclude={"checkedAt", "evidence", "status"}))
+    excluded = {"checkedAt", "evidence", "status"}
+    if not entry.isInternal:
+        excluded.add("isInternal")
+    return digest(entry.model_dump_json(exclude=excluded))
 
 
 def confirmed(entry, records):

@@ -9,7 +9,9 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.app.catalog import parse_time
-from backend.app.deadlines import extract_deadline
+from .conference_fields import (
+    AnnouncementPage, deadline_result, field, official_excerpt, registration_snapshot, unavailable,
+)
 from .discovery import title_pattern
 from .discovery_jobs import job_key, results
 from .documents import read_snapshot
@@ -31,7 +33,7 @@ from .models import TextPage
 from .organizers import ORGANIZERS, layout_evidence
 from .registry import discovery_inputs, identity, normalize, source_key, match_key
 
-VERSION = "verification-3"
+VERSION = "verification-5"
 DATE_CONFLICT = "В тексте указаны разные даты выпуска"
 # Reviewed page identities only. No dates or venues are taken from these profiles.
 PROFILES = {
@@ -160,11 +162,29 @@ MONTH_NUMBER = {
 def written_span(value):
     months = [MONTH_NUMBER[x[:3].casefold()] for x in re.findall(MONTH, value, re.I)]
     *days, year = map(int, re.findall(r"\d+", value))
-    return date(year, months[0], days[0]), date(year, months[-1], days[-1])
+    start, end = date(year, months[0], days[0]), date(year, months[-1], days[-1])
+    if start > end:
+        raise ValueError("Reversed event date range")
+    if re.search(r"&|\b(?:and|и)\b", value, re.I) and end - start != timedelta(days=1):
+        raise ValueError("Separate dates do not form one continuous range")
+    return start, end
+
+
+def source_day(value):
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return date.fromisoformat(value)
+    return parse_time(value).date()
 
 
 def visible_spans(text, seed, dates, city=""):
     spans = set()
+
+    def add(value):
+        try:
+            spans.add(written_span(value))
+        except (KeyError, ValueError):
+            pass
+
     for fact in dates:
         # The generic extractor can match just the tail of "23-24-25 June".
         prefix = fact["quote"][: -len(fact["value"])]
@@ -172,7 +192,7 @@ def visible_spans(text, seed, dates, city=""):
         value = fact["value"]
         if extra:
             value = extra[0] + value
-        spans.add(written_span(value))
+        add(value)
     for match in WRITTEN_DATE.finditer(text):
         before = text[max(0, match.start() - 120) : match.start()]
         if (
@@ -190,13 +210,13 @@ def visible_spans(text, seed, dates, city=""):
             re.I,
         ):
             prefix = re.search(r"(\d{1,2})[-–—]$", before)
-            spans.add(written_span((prefix[0] if prefix else "") + match[0]))
+            add((prefix[0] if prefix else "") + match[0])
         if re.search(
             r"(?:conference dates?|sets return for|даты проведения|пройдет|пройдёт)[: ]*$",
             before,
             re.I,
         ) and title_pattern(seed).search(normalize(before)):
-            spans.add(written_span(match[0]))
+            add(match[0])
     return spans
 
 
@@ -209,23 +229,96 @@ def venue_hints(text, span):
             r"\s*[|·,]?\s*([A-ZА-Я][\w-]*(?: [A-ZА-Я][\w-]*){0,5}?)\s+(?P<type>(?i:expo|sands|centre|center|hall|арена))\b",
             tail,
         )
-        if (
-            label
-            and not DEADLINE.search(text[max(0, match.start() - 48) : match.start()])
-            and written_span(match[0]) == span
-        ):
-            hints.add(normalize(label[1] + " " + label[2]))
+        if label and not DEADLINE.search(text[max(0, match.start() - 48) : match.start()]):
+            try:
+                matches_span = written_span(match[0]) == span
+            except (KeyError, ValueError):
+                continue
+            if matches_span:
+                hints.add(normalize(label[1] + " " + label[2]))
     return hints
 
 
-def assess(db, seed, a, record, sources, at):
+def check_fields(db, seed, source_url, source, text, body, raw, evidence, windows, descriptions, loader):
+    page = AnnouncementPage()
+    page.feed(body)
+    native = defaultdict(set)
+    for fact in raw:
+        native[fact["field"]].add(fact["value"])
+    city_names = native["city"]
+    if not city_names:
+        city_names = {f["value"] for f in evidence if f["field"] == "city"}
+    city_reason = "В анонсе не найден город проведения."
+    if not city_names and seed.city:
+        expected = seed.city.split(" (")[0]
+        # Registry data are only a search hint. Match location in a heading near an event date.
+        for _, _, chunk in windows:
+            for match in WRITTEN_DATE.finditer(chunk):
+                nearby = chunk[max(0, match.start() - 65):match.end() + 85]
+                if match[0].endswith(str(seed.year)) and re.search(
+                    rf"(?<!\w){re.escape(expected)}(?!\w)", nearby, re.I
+                ):
+                    city_names = {expected}
+                    break
+    if len(city_names) == 1:
+        city = next(iter(city_names))
+        city_result = field("confirmed", value=city, source=source_url)
+    else:
+        city = ""
+        city_result = field("conflict", "Указаны разные города проведения.", source=source_url) if city_names else field("missing", city_reason, source=source_url)
+    # A city alone may also anchor dates of a different event in a navigation banner.
+    spans = visible_spans(text, seed, explicit_dates(windows, seed))
+    for fact in [*evidence, *raw]:
+        if fact["field"] != "eventDate" or fact["method"] not in ("model", "adapter"):
+            continue
+        value = re.sub(r"\s+г(?:ода|\.)?$", "", fact["value"]).strip()
+        if fact["method"] == "adapter" and not re.search(r"\b20\d{2}\b", value):
+            # The adapter found a date block and independently matched the edition's title and year.
+            value = f"{value} {seed.year}"
+        if WRITTEN_DATE.fullmatch(value):
+            try:
+                spans.add(written_span(value))
+            except (KeyError, ValueError):
+                continue
+    if len(native["start"]) == len(native["end"]) == 1:
+        try:
+            start = source_day(next(iter(native["start"])))
+            end = source_day(next(iter(native["end"])))
+            if start.year == seed.year and start <= end:
+                spans.add((start, end))
+        except ValueError:
+            pass
+    if len(spans) == 1:
+        start, end = next(iter(spans))
+        date_result = field("confirmed", value={"start": start.isoformat(), "end": end.isoformat()}, source=source_url)
+    elif spans:
+        date_result = {**field("conflict", "Указаны разные даты проведения.", source=source_url),
+                       "candidates": [{"start": start.isoformat(), "end": end.isoformat()} for start, end in sorted(spans)[:5]]}
+    else:
+        date_result = field("missing", "Дата проведения не найдена в анонсе.", source=source_url)
+    description = official_excerpt(page, descriptions, seed)
+    zone = source.get("eventZone", "") or next((p[2] for p in PLACES if normalize(city) in p[0]), "")
+    return {
+        "date": date_result, "city": city_result,
+        "description": field("confirmed", value=description, source=source_url) if description else
+        field("missing", "В анонсе нет подходящего описания конференции.", source=source_url),
+        "registrationDeadline": deadline_result(
+            db, seed, page, source_url, descriptions + [w[2] for w in windows],
+            date_result, native["registration"], zone, loader,
+        ),
+    }
+
+
+def assess(db, seed, a, record, sources, at, *, registration_loader=None):
     issues = []
     conflicts = []
+    field_checks = unavailable("Нет доступного снимка анонса этого выпуска.")
 
     def verdict():
         return dict(
             status="disputed" if conflicts else "pending",
             reasons=list(dict.fromkeys(conflicts + issues)),
+            fieldChecks=field_checks,
         )
 
     if not a or a.get("status") != "candidate" or not a.get("document"):
@@ -233,14 +326,18 @@ def assess(db, seed, a, record, sources, at):
         return verdict()
     doc = a["document"]
     if not record or record["documentId"] != doc["id"] or record["runId"] != a["runId"]:
-        issues.append("Нет результата извлечения для этого снимка")
+        reason = "Нет результата извлечения для этого снимка"
+        issues.append(reason)
+        field_checks = unavailable(reason)
         return verdict()
     text, body = source_text(db, a)
     source = approved(a["url"], sources)
-    if not source or urlsplit(a["url"]).hostname != urlsplit(seed.website).hostname:
+    trusted = bool(source and urlsplit(a["url"]).hostname == urlsplit(seed.website).hostname)
+    if not trusted:
         issues.append("Страница организатора не подтверждена")
     observed = parse_time(doc["observedAt"])
-    if observed > at + timedelta(minutes=5) or at - observed > timedelta(hours=72):
+    fresh = -timedelta(minutes=5) <= at - observed <= timedelta(hours=72)
+    if not fresh:
         issues.append("Необходим свежий снимок источника")
     descriptions = []
     raw = direct_facts(body, seed, a, descriptions=descriptions) if body else []
@@ -255,6 +352,7 @@ def assess(db, seed, a, record, sources, at):
             values[f["field"]].add(f["value"])
     if len(objects) > 1:
         conflicts.append("На странице несколько совпадающих описаний выпуска")
+    evidence = list(dates)
     for fact in record["facts"]:
         if fact["method"] == "model":
             data = json.dumps(
@@ -262,10 +360,18 @@ def assess(db, seed, a, record, sources, at):
             )
             if not any(validate(data, seed, w[2], FIELDS)[0] for w in windows):
                 issues.append("Цитата ИИ не подтверждается в документе")
+            else:
+                evidence.append(fact)
         elif fact not in raw and fact not in dates:
             issues.append("Извлечённое значение не совпадает со снимком")
     if any(f["method"] == "json_ld" and f not in record["facts"] for f in raw):
         issues.append("Извлечение не содержит всех исходных полей")
+    field_checks = (
+        check_fields(db, seed, a["url"], source, text, body, raw, evidence, windows, descriptions, registration_loader)
+        if trusted and fresh else unavailable(
+            "Страница организатора не подтверждена." if not trusted else "Снимок источника устарел."
+        )
+    )
     layout = None
     if not values and source and any(f["method"] == "adapter" for f in raw):
         layout = layout_evidence(body, a["url"], observed)
@@ -429,7 +535,10 @@ def assess(db, seed, a, record, sources, at):
             spans.add((start_day, end_day))
         for f in record["facts"]:
             if f["field"] == "eventDate" and WRITTEN_DATE.fullmatch(f["value"]):
-                spans.add(written_span(f["value"]))
+                try:
+                    spans.add(written_span(f["value"]))
+                except (KeyError, ValueError):
+                    continue
         if len(spans) > 1:
             conflicts.append(DATE_CONFLICT)
     except (ValueError, KeyError):
@@ -463,12 +572,23 @@ def assess(db, seed, a, record, sources, at):
         issues.append("Видимый текст не подтверждает название и год")
     if issues or conflicts:
         return verdict()
-    deadline, proof = extract_deadline(
-        descriptions + [chunk for _, _, chunk in windows], begin.isoformat(), zone
-    ) if not cancelled else (None, {})
+    checked_deadline = field_checks["registrationDeadline"]
+    deadline, proof = None, {}
+    if not cancelled and checked_deadline["status"] == "confirmed":
+        deadline = checked_deadline["value"]
+        proof = {"registrationDeadline": checked_deadline["quote"]}
+        if checked_deadline["source"] != a["url"]:
+            proof["registrationDeadlineSource"] = checked_deadline["source"]
+    elif checked_deadline["status"] == "conflict":
+        proof = {"deadlineConflict": checked_deadline["reason"]}
+    source_descriptions = {" ".join(value.split()) for value in descriptions if value.strip()}
+    description = entry.description if layout else (
+        next(iter(source_descriptions))[:4000] if len(source_descriptions) == 1 else field_checks["description"].get("value", "")
+    )
     return dict(
         status="cancelled" if cancelled else "verified",
         reasons=[],
+        fieldChecks=field_checks,
         fields=dict(
             title=name,
             city=code,
@@ -476,7 +596,7 @@ def assess(db, seed, a, record, sources, at):
             country=country,
             venue=venue,
             address=address if layout else ", ".join(filter(None, [venue, address])),
-            **({"description": entry.description} if layout else {}),
+            **({"description": description} if description else {}),
             organizer=organizer,
             eventZone=zone,
             attendanceMode=mode,
@@ -496,6 +616,7 @@ def assess(db, seed, a, record, sources, at):
                 organizer=organizer,
                 format=mode,
                 **proof,
+                **({"description": description} if description else {}),
                 documentHash=doc["contentHash"],
                 **({"renderedId": doc["renderedId"]} if doc.get("renderedId") else {}),
                 verifiedBy=VERSION,
@@ -506,7 +627,6 @@ def assess(db, seed, a, record, sources, at):
                         "statusQuote": entry.evidence["status"],
                         "formatQuote": mode_quote,
                         "organizerReference": reference,
-                        "description": entry.description,
                     }
                     if layout
                     else {}
@@ -574,6 +694,7 @@ def run_verification(db, config, stop):
                 records.get(seed.edition_id),
                 sources,
                 at,
+                registration_loader=registration_snapshot,
             )
         except (
             ValueError,

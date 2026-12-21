@@ -1,4 +1,4 @@
-"""Recompute the preview on commit. Uploaded files never enter storage or model prompts."""
+"""Recompute the preview on commit. Original files stay in memory. Model-assisted text requires per-batch consent."""
 
 import hashlib
 import json
@@ -32,10 +32,10 @@ LABELS = dict(
 EMPTY = {"", "tbd", "tba", "уточняется", "стоимость уточняется", "—", "-"}
 
 
-def read(data, kind):
+def read(data, kind, *, wait=False):
     if kind not in {"xlsx", "csv", "docx", "pdf", "txt"}:
         raise HTTPException(415, "Поддерживаются XLSX, CSV, DOCX, PDF и TXT.")
-    if not slots.acquire(False):
+    if not slots.acquire(wait):
         raise HTTPException(429, "Уже обрабатываются два документа. Повторите позже.")
     try:
         rows = parse_file(data, kind)
@@ -126,10 +126,12 @@ def plan(db, conn, rows, year, snapshot):
             description=item.get("description", "")[:350],
             city=item.get("city", ""),
             website=item.get("website", ""),
-            date=" ".join(
+            date=item.get("aiDate") or " ".join(
                 filter(None, [item.get("dateRaw"), item.get("month"), item.get("year")])
             ),
         )
+        if item.get("aiQuote"):
+            row["aiQuote"] = item["aiQuote"]
         report.append(row)
         if reason:
             continue
@@ -137,11 +139,13 @@ def plan(db, conn, rows, year, snapshot):
         edition = next(iter(prepare({"editions": [item], "snapshotId": snapshot})[0]))
         if edition in groups:
             base, first = groups[edition]
+            if item.get("aiQuote"):
+                first.setdefault("aiQuote",item["aiQuote"])
             diff = changed(base, item)
             if diff:
                 first.update(
                     status="conflict",
-                    reason="Различаются строки файла: "
+                    reason="Различаются строки: "
                     + ", ".join(LABELS[k] for k in diff),
                 )
             else:
@@ -217,9 +221,13 @@ def plan(db, conn, rows, year, snapshot):
 
 
 def process(app, actor, data, kind, token=None, selection=""):
-    db, year = app.state.db, app.state.config.catalog_year
     rows = read(data, kind)
     snapshot = hashlib.sha256(data).hexdigest().upper()
+    return process_rows(app, actor, rows, snapshot, kind, token, selection)
+
+
+def process_rows(app, actor, rows, snapshot, kind, token=None, selection=""):
+    db, year = app.state.db, app.state.config.catalog_year
     with db.connect() as conn:
         if token is not None:
             db.lock(conn, 20261211)
@@ -245,10 +253,13 @@ def process(app, actor, data, kind, token=None, selection=""):
                 409,
                 "Документ или каталог изменился. Повторите предварительную проверку.",
             )
-        if not re.fullmatch(r"\d{1,3}(?:,\d{1,3}){0,499}", selection):
+        if isinstance(selection, list):
+            indices = set(selection)
+        elif re.fullmatch(r"\d{1,3}(?:,\d{1,3}){0,499}", selection):
+            indices = set(map(int, selection.split(",")))
+        else:
             raise HTTPException(422, "Выберите строки для импорта.")
-        indices = set(map(int, selection.split(",")))
-        if not indices.issubset(changes):
+        if not indices or not indices.issubset(changes):
             raise HTTPException(409, "Выбранные строки недоступны для импорта.")
         if db.get_setting(job_key(year), {}).get("state") == "running":
             raise HTTPException(

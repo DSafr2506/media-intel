@@ -126,6 +126,7 @@ def words(s):
 
 def title_pattern(seed):
     name = identity(seed.title, seed.year)
+    name = re.sub(rf"[-'’]{seed.year % 100:02d}$", "", name)
     tokens = words(name)
     if not tokens:
         return re.compile(r"(?!)")

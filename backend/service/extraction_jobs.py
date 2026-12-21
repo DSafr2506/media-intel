@@ -155,9 +155,7 @@ def run_extraction(db, config, stop):
                     record["attempts"].append({"cached": False, **client.last_usage})
                     record.update(
                         status="error",
-                        error="schema"
-                        if isinstance(exc, ValidationError)
-                        else "provider",
+                        error=exc.code if isinstance(exc, ModelError) else "schema",
                     )
                     db.setting(key, record)
                     continue

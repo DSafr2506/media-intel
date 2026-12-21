@@ -18,7 +18,7 @@ from .agent import build_agent
 from .schedule import recover_collections
 
 
-async def run_worker(config):
+async def run_worker(config, *, telegram_only=False):
     db = Storage(config.database_url.get_secret_value())
     db.ready()
     if not db.postgres:
@@ -29,7 +29,10 @@ async def run_worker(config):
         leader.close()
         db.close()
         raise RuntimeError("Another Media Intel worker is already running")
-    recover_collections(db, now(), config.collection_weekday, config.collection_hour)
+    if not telegram_only:
+        recover_collections(
+            db, now(), config.collection_weekday, config.collection_hour
+        )
     stop, thread_stop = asyncio.Event(), threading.Event()
     loop = asyncio.get_running_loop()
     for value in (signal.SIGTERM, signal.SIGINT):
@@ -40,6 +43,25 @@ async def run_worker(config):
         Identity(db, config),
         config.public_url,
     )
+    if telegram_only:
+        try:
+            if not bot.token:
+                raise RuntimeError("Telegram is not configured")
+            while not stop.is_set():
+                leader.execute(text("SELECT 1"))
+                await bot.tick()
+                db.setting(
+                    "telegram-worker", {"lastSeen": stamp(), "bot": bot.status()}
+                )
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            await bot.close()
+            leader.close()
+            db.close()
+        return
     collector = Collector(db, config, bot)
     collector.stop = thread_stop
 
@@ -107,4 +129,10 @@ async def run_worker(config):
 
 
 if __name__ == "__main__":
-    asyncio.run(run_worker(Config.from_env()))
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--telegram-only", action="store_true")
+    asyncio.run(
+        run_worker(Config.from_env(), telegram_only=parser.parse_args().telegram_only)
+    )

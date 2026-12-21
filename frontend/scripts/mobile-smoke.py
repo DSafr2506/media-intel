@@ -62,15 +62,15 @@ def check(context, device, url):
     page.get_by_text("Предыдущий месяц").tap()
     event.tap()
     fits(page)
-    modal.get_by_label("Решение", exact=True).select_option("going")
     modal.get_by_label("Заметка", exact=True).fill("Личная заметка " + device)
-    modal.get_by_text("Сохранить", exact=True).tap()
+    modal.get_by_text("Добавить в план", exact=True).tap()
     expect(modal).to_have_count(0)
-    nav.get_by_text("Мой план").tap()
+    nav.get_by_text("Участие команды").tap()
+    page.get_by_role("button", name="Моё", exact=True).tap()
     page.locator(".product-event").first.tap()
     expect(modal.get_by_label("Заметка", exact=True)).to_have_value("Личная заметка " + device)
     modal.get_by_text("Закрыть", exact=True).tap()
-    nav.get_by_text("Обзор").tap()
+    nav.get_by_text("Повестка").tap()
     expect(page.locator(".deadline-panel")).to_be_visible()
     fits(page)
     page.get_by_text("Создать публикацию", exact=True).tap()
@@ -85,8 +85,24 @@ def check(context, device, url):
     expect(page.get_by_role("heading", name="Настройки", exact=True)).to_be_visible()
     fits(page)
     nav.get_by_text("Конференции").tap()
-    page.get_by_text("Загрузить мероприятия").tap()
+    page.get_by_role("button", name="Загрузить мероприятия").tap()
     book = Path(__file__).resolve().parents[2] / "data/conferences-2027-source.xlsx"
+    def upload(name, data):
+        return {"name": name, "mimeType": "application/octet-stream", "buffer": data}
+
+    modal.get_by_label("Документ с мероприятиями").set_input_files([
+        upload(book.name, book.read_bytes()),
+        upload("Ивенты.csv", "Название;Год\nBatch test forum;2027".encode()),
+        upload("Повтор.xlsx", book.read_bytes()),
+        upload("Ошибка.pdf", b"broken file"),
+    ])
+    expect(modal.get_by_text("Обработано 4 из 4")).to_be_visible(timeout=30000)
+    expect(modal.get_by_text("Все строки · 214")).to_be_visible(timeout=30000)
+    expect(modal.locator(".batch-file .error")).to_have_count(1)
+    expect(modal.get_by_text("Повтор", exact=True)).to_be_visible()
+    expect(modal.locator(".import-rows")).to_contain_text("Batch test forum")
+    fits(page)
+    modal.get_by_text("Выбрать другие документы").tap()
     modal.get_by_label("Документ с мероприятиями").set_input_files(book)
     expect(modal.get_by_text("Все строки · 213")).to_be_visible(timeout=30000)
     fits(page)

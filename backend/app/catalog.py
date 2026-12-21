@@ -46,6 +46,7 @@ class Entry(BaseModel):
     description: str = ''
     registrationDeadline: str | None = None
     isDemo: bool = False
+    isInternal: bool = False
 
     @model_validator(mode='after')
     def dates_valid(self):
@@ -74,6 +75,8 @@ def verification(entry: Entry, now: datetime | None = None):
         return 'cancelled', 'Мероприятие отменено'
     if entry.status == 'disputed':
         return 'disputed', entry.evidence.get('reason') or 'Источники расходятся'
+    if entry.isInternal:
+        return 'pending', 'Внутренний документ'
     if entry.status != 'active':
         return 'pending', entry.evidence.get('reason') or 'Требуется проверка'
     if not entry.sourceOfficial or not entry.sourceUrl.startswith('https://'):

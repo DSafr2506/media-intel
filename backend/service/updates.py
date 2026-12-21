@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from backend.app.catalog import Entry, parse_time, verification
 from .discovery_jobs import job_key
+from .event_changes import queue_event_change
 from .identity import digest, identifier, now, stamp
 from .registry import DiscoveryInput
 from .verification import VERSION, approved, policy_key, protected
@@ -21,20 +22,25 @@ def card_data(entry):
     return entry.model_dump(exclude={"checkedAt", "evidence"})
 
 
-def save(db, conn, old, updated):
-    if card_data(old) == card_data(updated):
+def save(db, conn, old, updated, *, at=None, skip_recipients=()):
+    if old is not None and old.id != updated.id:
+        raise ValueError("An event update must preserve the event ID")
+    if old is not None and card_data(old) == card_data(updated):
         if old != updated:
             conn.execute(
                 "UPDATE entries SET payload=? WHERE id=?",
                 (updated.model_dump_json(), old.id),
             )
         return "unchanged"
-    if not conn.execute(
+    if old is not None and not conn.execute(
         "SELECT 1 FROM event_revisions WHERE event_id=? LIMIT 1", (old.id,)
     ).fetchone():
         revision(conn, old)
-    db.put("entries", old.id, updated.model_dump())
+    db.put("entries", updated.id, updated.model_dump())
     revision(conn, updated)
+    if old is not None:
+        version = conn.execute("SELECT revision FROM entries WHERE id=?", (updated.id,)).fetchone()[0]
+        queue_event_change(db, conn, old, updated, version, at or now(), skip_recipients=skip_recipients)
     return "changed"
 
 
@@ -150,7 +156,7 @@ def run_updates(db, config, stop):
                     reasons=["Перед сохранением требуется повторная проверка выпуска"],
                 )
                 continue
-            counts[save(db, conn, old, updated)] += 1
+            counts[save(db, conn, old, updated, at=at)] += 1
             decision["committed"] = True
         batch["publication"] = {**counts, "completedAt": stamp()}
         db.setting(key, batch)

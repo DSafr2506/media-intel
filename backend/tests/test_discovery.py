@@ -436,6 +436,14 @@ def test_long_crawl_finds_deep_announcement_without_paid_search(monkeypatch, db,
     assert deep["depthLimit"] == 5 and deep["url"] == ROOT + "events/37"
     assert deep["search"] == "unused"
 
+    pages.pop("events/37")
+    pages["events/72"] = "Test Forum 2027"
+    network(monkeypatch, pages)
+    db.setting("announcement:2027:e", {"reason": "page_limit", "budget": 48})
+    extended = discover(seed, db, Config())
+    assert extended["budget"] == 96 and 48 < extended["attempted"] <= 96
+    assert extended["url"] == ROOT + "events/72"
+
 
 def test_revisit_does_not_increase_budget_when_links_exhausted(monkeypatch, db, seed):
     network(

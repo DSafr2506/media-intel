@@ -5,7 +5,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit, parse_qsl, urlencode
 from urllib.robotparser import RobotFileParser
 from backend.app.collector import fetch_page, extract, SourceSpec, USER_AGENT
 from backend.app.catalog import Entry, current_time
-from .identity import identifier, stamp
+from .updates import save
 from backend.app.deadlines import extract_deadline
 from .models import EXTRACTION_VERSION, ModelGateway, TextPage
 from .model_client import model_identity
@@ -51,7 +51,7 @@ class Links(HTMLParser):
 
 class Collector:
     def __init__(self, db, config, bot):
-        self.db, self.config, self.bot = db, config, bot
+        self.db, self.config = db, config
         self.models = ModelGateway(config, db)
 
     @staticmethod
@@ -117,7 +117,7 @@ class Collector:
                 cache_key = "document:" + hashlib.sha256(url.encode()).hexdigest()
                 cached = self.db.get_setting(cache_key)
                 signature = (
-                    "parser-4|"
+                    "parser-5|"
                     + EXTRACTION_VERSION
                     + "|"
                     + json.dumps(source.model_dump(), sort_keys=True)
@@ -228,27 +228,7 @@ class Collector:
                             entry = old.model_copy(
                                 update={"checkedAt": now.isoformat()}
                             )
-                        self.db.put("entries", entry.id, entry.model_dump())
-                        content = json.dumps(
-                            entry.model_dump(exclude={"checkedAt"}),
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        )
-                        if old is None or content != json.dumps(
-                            old.model_dump(exclude={"checkedAt"}),
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        ):
-                            conn.execute(
-                                "INSERT INTO event_revisions(id,event_id,payload,observed_at) VALUES(?,?,?,?)",
-                                (
-                                    identifier(),
-                                    entry.id,
-                                    json.dumps(entry.model_dump(), ensure_ascii=False),
-                                    stamp(),
-                                ),
-                            )
-                            self.bot.queue_change(old, entry)
+                        save(self.db, conn, old, entry, at=now)
                         page_found.append(entry.id)
                     self.db.setting(
                         cache_key,

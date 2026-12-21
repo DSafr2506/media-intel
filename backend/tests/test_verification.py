@@ -293,6 +293,9 @@ def test_publish_move_and_cancel_keeps_plan(store, monkeypatch):
     user = identity.create_admin(
         "test@example.org", "strong-test-password-2027", "Admin"
     )
+    with db.connect() as conn:
+        conn.execute("INSERT INTO telegram_links(user_id,chat_id) VALUES(?,?)", (user, "42"))
+    db.put("subscribers", "42", {"chatId": "42", "active": True})
     planning = Planning(db, identity)
     plan = planning.put(
         user, seed.event_id, PlanInput(decision="going", note="only me")
@@ -338,6 +341,10 @@ def test_publish_move_and_cancel_keeps_plan(store, monkeypatch):
     assert db.get_setting("google:" + user) == link
     assert len(db.rows("entries")) == 1
     with db.connect() as conn:
+        notices = [r[0] for r in conn.execute("SELECT payload FROM outbox WHERE id LIKE 'change:%'")]
+        assert len(notices) == 2
+        assert sum("Мероприятие перенесено" in json.loads(x)["text"] for x in notices) == 1
+        assert sum("Мероприятие отменено" in json.loads(x)["text"] for x in notices) == 1
         versions = conn.execute(
             "SELECT payload FROM event_revisions ORDER BY observed_at"
         ).fetchall()
@@ -521,3 +528,116 @@ def test_deadline_from_matching_json_description(store):
     data = page(store, description="<p>Registration closes on June 21, 2027.</p>")
     decision = assess(*store, *data, [SOURCE], AT)
     assert decision["fields"]["registrationDeadline"] == "2027-06-21"
+    assert decision["fields"]["description"] == "Registration closes on June 21, 2027."
+
+
+def test_registration_deadline_from_same_site_and_independent_fields(store):
+    a, record = page(store, description="<p>Организаторы обсуждают развитие цифровой инфраструктуры и облачные сервисы.</p>")
+    # Keep the real snapshot and attach links before running extraction again.
+    from backend.service.documents import read_snapshot
+
+    links = (
+        '<base href="/forum/"><a href="register">Регистрация</a>'
+        '<a href="/speaker-registration">Регистрация докладчиков</a>'
+        '<a href="https://other.example/registration">Регистрация</a>'
+    )
+    db, seed = store
+    html = read_snapshot(db, a["document"]["id"]) + links.encode()
+    a["document"] = snapshot(db, a["url"], html, "html")
+    a["document"]["observedAt"] = AT.isoformat()
+    record["documentId"] = a["document"]["id"]
+    record["facts"], _ = prepare(db, seed, a, 3400)
+    seen = []
+
+    def loader(db, source_url, url):
+        seen.append(url)
+        return url, "Test Forum 2027. Registration closes on June 21, 2027."
+
+    result = assess(*store, a, record, [SOURCE], AT, registration_loader=loader)
+    assert seen == ["https://example.org/forum/register"]
+    assert result["fields"]["registrationDeadline"] == "2027-06-21"
+    assert result["fields"]["evidence"]["registrationDeadlineSource"] == seen[0]
+    assert all(value["status"] == "confirmed" for value in result["fieldChecks"].values())
+
+    def blocked(*_):
+        class Response:
+            status = 403
+
+            def getheader(self, _):
+                return None
+
+        from backend.app.collector import SourceHTTPError
+
+        raise SourceHTTPError(Response())
+
+    decision = assess(*store, a, record, [SOURCE], AT, registration_loader=blocked)
+    checks = decision["fieldChecks"]
+    assert checks["registrationDeadline"]["status"] == "unavailable"
+    assert "403" in checks["registrationDeadline"]["reason"]
+    assert checks["date"]["status"] == checks["city"]["status"] == checks["description"]["status"] == "confirmed"
+
+
+def test_date_only_range_unlocks_last_attendee_tier_on_registration_page(store):
+    a, record = page(store, banner="Test Forum 2027. Moscow, Russia from 23–25 June 2027.")
+    from backend.service.documents import read_snapshot
+
+    db, seed = store
+    html = read_snapshot(db, a["document"]["id"]) + b'<a href="/register">Register</a>'
+    a["document"] = snapshot(db, a["url"], html, "html")
+    a["document"]["observedAt"] = AT.isoformat()
+    record["documentId"] = a["document"]["id"]
+    record["facts"], _ = prepare(db, seed, a, 3400)
+
+    def loader(*_):
+        return "https://example.org/register", (
+            "Test Forum 2027. The registration deadline is 23:59 Central European Time on the respective date. "
+            "Early Bird May 5–May 31, 2027 Standard Jun 1–Jun 18, 2027 Late Jun 19–Jun 25, 2027. "
+            "The registration deadline is 11:59 PM MDT/MST on the respective date. "
+            "Late Jun 19–Jun 25, 2027. Pass Types."
+        )
+
+    result = assess(*store, a, record, [SOURCE], AT, registration_loader=loader)
+    checks = result["fieldChecks"]
+    assert checks["date"]["value"] == {"start": "2027-06-23", "end": "2027-06-25"}
+    assert checks["registrationDeadline"]["value"] == "2027-06-25"
+    assert checks["registrationDeadline"]["source"] == "https://example.org/register"
+    assert "23:59" not in checks["registrationDeadline"]["value"]
+
+
+@pytest.mark.parametrize(
+    "text,status",
+    [
+        ("Test Forum 2027. Early Bird May 5–May 31, 2027. Late Jun 19–Jun 25, 2027.", "missing"),
+        ("Test Forum 2027. Speaker registration deadline: June 25, 2027.", "missing"),
+        (
+            "Test Forum 2027. The registration deadline is 23:59 Central European Time on the respective date. "
+            "Late Jun 19–Jun 24, 2027. Late Jun 19–Jun 25, 2027.",
+            "conflict",
+        ),
+    ],
+)
+def test_registration_tiers_require_policy_and_one_common_closing_date(store, text, status):
+    from backend.service.conference_fields import AnnouncementPage, deadline_result
+
+    db, seed = store
+    page = AnnouncementPage()
+    page.feed('<a href="/registration">Registration</a>')
+    span = dict(status="confirmed", value={"start": "2027-06-23", "end": "2027-06-25"})
+    assert deadline_result(
+        db, seed, page, URL, [], span, (), "Europe/Moscow", lambda *_: (URL, text)
+    )["status"] == status
+
+
+@pytest.mark.parametrize(
+    "label,start,end",
+    [
+        ("3rd & 4th of June, 2027", "2027-06-03", "2027-06-04"),
+        ("21 и 22 июня 2027", "2027-06-21", "2027-06-22"),
+        ("30 August to 3 September 2027", "2027-08-30", "2027-09-03"),
+    ],
+)
+def test_visible_date_range_formats(store, label, start, end):
+    a, record = page(store, banner=f"Test Forum 2027 {label}", startDate=start, endDate=end)
+    result = assess(*store, a, record, [SOURCE], AT)
+    assert result["status"] == "verified", result
+    assert result["fieldChecks"]["date"]["value"] == {"start": start, "end": end}

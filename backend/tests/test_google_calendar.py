@@ -19,6 +19,11 @@ from backend.service.identity import now
 @pytest.fixture
 def google(service_fixture):  # noqa: F811
     client, db, _, uid, config = service_fixture
+    gateway, calls, remote = mock_google(client, db, config)
+    return client, db, uid, gateway, calls, remote
+
+
+def mock_google(client, db, config):
     config = config.model_copy(
         update={
             "google_client_id": "client-id",
@@ -68,7 +73,7 @@ def google(service_fixture):  # noqa: F811
         return httpx.Response(200, json=body)
 
     gateway.client = lambda: httpx.Client(transport=httpx.MockTransport(handle))
-    return client, db, uid, gateway, calls, remote
+    return gateway, calls, remote
 
 
 def connect(client):
@@ -138,9 +143,10 @@ def test_sync_upsert_no_duplicates_updates_removals_and_privacy(google, monkeypa
     assert len(remote) == 1
     assert "PRIVATE NOTE" not in str(remote)
     assert gateway.status(uid)["lastSync"]
-    writes = lambda: len(
-        [r for r in calls if r.method in ("PUT", "POST") and "/events" in r.url.path]
-    )
+    def writes():
+        return len(
+            [r for r in calls if r.method in ("PUT", "POST") and "/events" in r.url.path]
+        )
     previous = writes()
     due(gateway, uid)
     assert writes() == previous
@@ -151,9 +157,10 @@ def test_sync_upsert_no_duplicates_updates_removals_and_privacy(google, monkeypa
     assert (
         len(remote) == 1 and next(iter(remote.values()))["summary"] == "Updated event"
     )
-    monkeypatch.setattr("backend.service.planning.decisions_for", lambda *_: {
-        "real": {"status": "disputed", "reasons": ["Проверка дат"]}
-    })
+    monkeypatch.setattr(
+        "backend.service.planning.decisions_for",
+        lambda *_: {"real": {"status": "disputed", "reasons": ["Проверка дат"]}},
+    )
     due(gateway, uid)
     assert len(remote) == 1
     client.put("/api/me/plans/real", json={"decision": "none", "revision": 1})
@@ -459,3 +466,119 @@ def test_secondary_restore_does_not_use_calendar_without_access(google):
     assert gateway.read(uid)["calendar"] == "app-calendar"
     assert gateway.read(uid)["events"] == {}
     assert not any("unavailable-calendar/events" in str(r.url) for r in calls)
+
+
+def test_primary_busy_private_flow(google):
+    from backend.service.identity import digest
+
+    client, db, uid, gateway, calls, remote = google
+    gateway.save(
+        uid,
+        {
+            "target": "primary",
+            "mode": "plan",
+            "refresh": "REFRESH",
+            "events": {"real": {"id": "mine"}},
+        },
+    )
+    start = "2027-01-15T08:30:00Z"
+    fail = False
+
+    def handle(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "TOKEN"})
+        assert request.method == "GET" and request.url.path.endswith("/primary/events")
+        assert "summary" not in request.url.params["fields"]
+        assert request.url.params["singleEvents"] == "true"
+        if fail:
+            return httpx.Response(503)
+        if "pageToken" not in request.url.params:
+            return httpx.Response(
+                200,
+                json={
+                    "nextPageToken": "more",
+                    "items": [
+                        {"id": "mine"},
+                        {"transparency": "transparent"},
+                        {"status": "cancelled"},
+                        {
+                            "extendedProperties": {
+                                "private": {"mediaIntelOwner": digest(uid)}
+                            }
+                        },
+                        {"attendees": [{"self": True, "responseStatus": "declined"}]},
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": "secret",
+                        "summary": "SECRET",
+                        "start": {"dateTime": start},
+                        "end": {"dateTime": "2027-01-15T10:00:00Z"},
+                    }
+                ]
+            },
+        )
+
+    gateway.client = lambda: httpx.Client(transport=httpx.MockTransport(handle))
+
+    def put(**args):
+        return client.put("/api/me/plans/real", json={"decision": "going", **args})
+
+    first = put()
+    assert first.status_code == 409 and "SECRET" not in first.text
+    prompt = first.json()["detail"]
+    assert prompt["conflicts"][0]["durationMinutes"] == 30
+    assert put(resolution="replace", conflictToken=prompt["token"]).status_code == 409
+    assert put(resolution="keep", conflictToken=prompt["token"]).status_code == 200
+
+    def check():
+        return client.get("/api/me/google/busy").json()
+
+    assert check()["conflicts"][0]["status"] == "accepted"
+    start = "2027-01-15T08:00:00Z"
+    assert check()["conflicts"][0]["status"] == "open"
+    assert (
+        put(revision=1, resolution="keep", conflictToken=prompt["token"]).status_code
+        == 409
+    )
+    start = "2027-01-15T09:00:00Z"
+    assert check()["conflicts"] == []
+    fail = True
+    assert check()["status"] == "unavailable"
+    gateway.save(uid, {"target": "app", "refresh": "REFRESH"})
+    assert check()["status"] == "inactive"
+
+
+def test_google_all_day_in_calendar_zone(google):
+    client, db, uid, gateway, _, _ = google
+    gateway.save(uid, {"target": "primary", "mode": "plan", "refresh": "REFRESH"})
+
+    def handle(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "TOKEN"})
+        return httpx.Response(
+            200,
+            json={
+                "timeZone": "America/Los_Angeles",
+                "items": [
+                    {"start": {"date": "2027-01-15"}, "end": {"date": "2027-01-16"}}
+                ],
+            },
+        )
+
+    gateway.client = lambda: httpx.Client(transport=httpx.MockTransport(handle))
+
+    def prompt():
+        response = client.put("/api/me/plans/real", json={"decision": "going"})
+        assert response.status_code == 409
+        return response.json()["detail"]["conflicts"][0]
+
+    assert prompt()["durationMinutes"] == 60
+    entry = db.rows("entries")[0]
+    db.put("entries", "real", {**entry, "allDay": True})
+    assert prompt()["certainty"] == "potential"

@@ -217,7 +217,7 @@ def publication(config, db, entries, choice, at, published=()):
                 )
             }
     candidates = [
-        e for e in entries if (ids is None or e.id in ids)
+        e for e in entries if not e.isInternal and e.status != "cancelled" and (ids is None or e.id in ids)
         and matches(e, choice, at, countries.get(e.id, ""))
     ]
     briefs = {

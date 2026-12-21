@@ -55,7 +55,7 @@ export function DeadlinePanel({ entries, state, overview, open }: {
     <h2>{overview ? "Скоро заканчивается регистрация" : "Напоминания из моего плана"}</h2>
     {overview && !week.length && <p className="muted">На ближайшие семь дней подтверждённых сроков нет.</p>}
     {selected.map(entry => <button key={entry.id} onClick={() => open(entry)}>
-      <span>{entry.title}{overview && reminders.includes(entry) && <small> · Мой план</small>}</span>
+      <span>{entry.title}{overview && reminders.includes(entry) && <small> · В личном плане</small>}</span>
       <DeadlineBadge entry={entry} />
     </button>)}
   </section>;

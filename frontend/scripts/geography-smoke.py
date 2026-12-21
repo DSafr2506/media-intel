@@ -41,8 +41,8 @@ with sync_playwright() as pw:
     dialog = page.get_by_role("dialog")
     expect(dialog.locator('.geo-badge[data-area="abroad"]')).to_be_visible()
     if not team:
-        dialog.get_by_role("button", name="Сохранить", exact=True).click()
-        page.get_by_role("navigation").get_by_text("Мой план").click()
+        dialog.get_by_role("button", name="Добавить в план", exact=True).click()
+        page.get_by_role("navigation").get_by_text("Участие команды").click()
         expect(cards).to_have_count(1)
         expect(cards.first).to_have_attribute("data-area", "abroad")
     else:

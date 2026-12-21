@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import logging
@@ -7,7 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-from fastapi import Body, FastAPI, Request, HTTPException, Response
+from fastapi import Header, Body, FastAPI, Request, HTTPException, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, HTMLResponse, FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,10 +19,16 @@ from backend.app.catalog import Entry, public_entry
 from backend.app.collector import SourceSpec, public_host
 from backend.app.plans import weekly_plan
 from .config import Config
-from .import_files import MAX_FILE
+from .contracts import MAX_BATCH_ROWS, MAX_FILE, ConflictReminders
+from . import reminders, team_attendance, team_talks
+from .event_decision import decide_event
+from .import_queue import ImportQueue
+from .internal_import import interval as internal_interval
+from .updates import save as save_entry
 from .imports import process as import_document
 from .confirmations import annotate, confirmed, fingerprint
 from .publications import publication
+from .publication_edits import PostEditRequest, revise_choice
 from .publication_options import (
     Options,
     Publication,
@@ -32,7 +39,7 @@ from .publication_options import (
     periods,
 )
 from .briefs import public_brief, brief_notice, refresh_request, fingerprint as brief_fingerprint
-from .drafts import draft_view, generate_draft
+from .drafts import generate_draft
 from .extraction_jobs import current_results
 from .verification import decisions_for, apply_decision
 from .discovery_jobs import job_key, queue_discovery, results as discovery_results
@@ -43,6 +50,7 @@ from .overview import Overview, OverviewPreferences
 from .calendar import calendar_feed, snapshot
 from .models import MODEL_CANDIDATES
 from .google_calendar import GoogleCalendar
+from .google_busy import availability
 
 
 class OAuthAccessFilter(logging.Filter):
@@ -111,6 +119,12 @@ class SourceInput(SourceSpec):
 
 class CardRevision(BaseModel):
     revision: str = Field(max_length=128)
+
+
+class InternalSchedule(CardRevision):
+    start: str = Field(max_length=32)
+    end: str = Field(default="", max_length=32)
+    zone: str = Field(max_length=80)
 
 
 class Confirmation(CardRevision):
@@ -183,7 +197,26 @@ def create_service(config=None):
             app.state.google = GoogleCalendar(
                 db, config, app.state.planning, app.state.overview
             )
-            yield
+            queue = app.state.import_queue = ImportQueue(app)
+
+            async def cleanup():
+                while True:
+                    await asyncio.sleep(60)
+                    try:
+                        await asyncio.to_thread(queue.cleanup)
+                    except Exception:
+                        logging.getLogger("media_intel").error("Import cleanup failed, retrying in one minute")
+
+            await asyncio.to_thread(queue.cleanup)
+            task = asyncio.create_task(cleanup())
+            alerts = asyncio.create_task(reminders.run(db, app.state.google))
+            try:
+                yield
+            finally:
+                task.cancel()
+                alerts.cancel()
+                await asyncio.gather(task, alerts, return_exceptions=True)
+                await asyncio.to_thread(queue.pool.shutdown)
         finally:
             db.close()
 
@@ -372,6 +405,48 @@ def create_service(config=None):
             info["aiRefresh"] = refresh_request(app.state.db, config, entry).get("status", "available")
         return info
 
+    @app.get("/api/imports/options")
+    def import_options(request: Request):
+        editor(request)
+        fallback = config.openrouter_fallback()
+        return {"aiEnabled":config.model_enabled, "model":config.model_name,
+                "provider":urlsplit(config.model_url).hostname, "year":config.catalog_year,
+                "fallback": {"provider": urlsplit(fallback.model_url).hostname, "model": fallback.model_name}
+                if fallback else None}
+
+    @app.post("/api/imports/batches", status_code=201)
+    def create_batch(request: Request, idempotency_key: str = Header(min_length=1,max_length=128),
+                     allow_external_ai: bool = Body(False, embed=True, alias="allowExternalAi", strict=True),
+                     mode: Literal["conference", "internal", "program"] = Body("conference"),
+                     staff_names: str = Body("", alias="staffNames", max_length=5000)):
+        return app.state.import_queue.create(editor(request)["id"], idempotency_key, allow_external_ai, mode, staff_names)
+
+    @app.post("/api/imports/batches/{batch_id}/files", status_code=202)
+    def upload_file(request: Request, batch_id: str, x_filename: str = Header(max_length=3000),
+                    data: bytes = Body(media_type="application/octet-stream")):
+        return app.state.import_queue.upload(editor(request)["id"], batch_id, x_filename, data)
+
+    @app.post("/api/imports/batches/{batch_id}/process", status_code=202)
+    def start_batch(request: Request, batch_id: str):
+        return app.state.import_queue.seal(editor(request)["id"], batch_id)
+
+    @app.get("/api/imports/batches/{batch_id}")
+    def batch_status(request: Request, batch_id: str):
+        return app.state.import_queue.status(editor(request)["id"], batch_id)
+
+    @app.delete("/api/imports/batches/{batch_id}")
+    def cancel_batch(request: Request, batch_id: str):
+        return app.state.import_queue.cancel(editor(request)["id"], batch_id)
+
+    @app.get("/api/imports/batches/{batch_id}/preview")
+    def preview_batch(request: Request, batch_id: str):
+        return app.state.import_queue.review(editor(request), batch_id)
+
+    @app.post("/api/imports/batches/{batch_id}/apply")
+    def apply_batch(request: Request, batch_id: str, if_match: str = Header(max_length=64),
+                    selection: list[int] = Body(min_length=1, max_length=MAX_BATCH_ROWS)):
+        return app.state.import_queue.review(editor(request), batch_id, if_match, selection)
+
     @app.post("/api/imports/{kind}/preview")
     def preview_import(kind: str, request: Request, data: bytes = Body(media_type="application/octet-stream")):
         return import_document(app, editor(request), data, kind)
@@ -414,6 +489,7 @@ def create_service(config=None):
                     "verificationIssues": decisions.get(row["event_id"], {}).get(
                         "reasons", []
                     ),
+                    "fieldChecks": decisions.get(row["event_id"], {}).get("fieldChecks"),
                     "registryDate": (
                         f"{seed['month']} {seed['year']} · {date}"
                         if date and date.casefold() != "tbd"
@@ -421,7 +497,14 @@ def create_service(config=None):
                     ),
                 }
         at = now()
+        attendance = app.state.db.get_setting(team_attendance.KEY, {})
+        talks = app.state.db.get_setting(team_talks.KEY, {})
+        with app.state.db.connect() as conn:
+            team = team_attendance.members(conn)
+        google_sync = app.state.google.plan_sync_status(actor["id"])
         return {
+            "teamMembers": [{"id": uid, "name": name} for uid, name in team.items()]
+            if actor["role"] in ("editor", "admin") else [],
             "publicationPeriods": periods(at, config.catalog_year),
             "entries": [
                 {
@@ -431,11 +514,56 @@ def create_service(config=None):
                     **card_brief(e, actor),
                     "revision": revision(e.model_dump()),
                     "manualConfirmation": confirmed(e, confirmations),
+                    "teamAttendance": team_attendance.view(attendance.get(e.id, {}), team, actor["id"]),
+                    "teamTalks": team_talks.view(talks.get(e.id, {}), team, actor["id"], e.id, google_sync),
+                    "googlePlanSync": google_sync.get(e.id),
+                    "eventDecision": decide_event(e, at),
                 }
                 for e in app.state.planning.entries(include_undated=True)
             ],
             "asOf": stamp(),
         }
+
+    @app.put("/api/events/{event_id}/internal-schedule")
+    def update_internal_schedule(event_id: str, value: InternalSchedule, request: Request):
+        actor = editor(request)
+        db = app.state.db
+        with db.connect() as conn:
+            db.lock(conn, 20261211)
+            entry = current_card(event_id, value)
+            if not entry.isInternal or entry.status == "cancelled":
+                raise HTTPException(404, "Внутреннее мероприятие недоступно.")
+            try:
+                start, end, all_day, zone, _ = internal_interval(value.model_dump(), config.catalog_year)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            save_entry(db, conn, entry, entry.model_copy(update={
+                "start": start.isoformat(), "end": end.isoformat(), "allDay": all_day, "eventZone": zone,
+            }))
+            app.state.identity.audit(actor["id"], "internal.reschedule", event_id)
+            return {"ok": True}
+
+    @app.put("/api/events/{event_id}/internal-cancellation")
+    def cancel_internal_event(event_id: str, value: CardRevision, request: Request):
+        actor = editor(request)
+        db = app.state.db
+        with db.connect() as conn:
+            db.lock(conn, 20261211)
+            entry = current_card(event_id, value)
+            if not entry.isInternal:
+                raise HTTPException(404, "Внутреннее мероприятие недоступно.")
+            if entry.status != "cancelled":
+                save_entry(db, conn, entry, entry.model_copy(update={"status": "cancelled"}))
+                app.state.identity.audit(actor["id"], "internal.cancel", event_id)
+            return {"ok": True}
+
+    @app.put("/api/events/{event_id}/team-attendance")
+    def update_team_attendance(event_id: str, value: team_attendance.AttendanceInput, request: Request):
+        return team_attendance.update(app.state.planning, event_id, editor(request), value)
+
+    @app.put("/api/events/{event_id}/team-talks")
+    def update_team_talks(event_id: str, value: team_talks.TalksInput, request: Request):
+        return team_talks.update(app.state.planning, event_id, editor(request), value)
 
     def prepare_post(uid, choice):
         confirmations = app.state.db.get_setting("event-confirmations", {})
@@ -454,6 +582,14 @@ def create_service(config=None):
     @app.post("/api/me/publication")
     def channel_publication(value: Publication, request: Request):
         return prepare_post(user(request)["id"], value)
+
+    @app.post("/api/me/publication/edit")
+    def edit_publication(value: PostEditRequest, request: Request):
+        uid = user(request)["id"]
+        if prepare_post(uid, value.choice)["signature"] != value.signature:
+            raise HTTPException(409, "Карточки изменились. Сформируйте публикацию заново.")
+        choice = revise_choice(config, app.state.db, value)
+        return {**prepare_post(uid, choice), "choice": choice}
 
     @app.post("/api/me/publication/selection")
     def publication_selection(value: Options, request: Request):
@@ -600,37 +736,27 @@ def create_service(config=None):
                 raise HTTPException(
                     422, "Проверьте даты, часовой пояс и порядок начала/окончания"
                 )
-            app.state.db.put("entries", entry.id, entry.model_dump())
-            conn.execute(
-                "INSERT INTO event_revisions(id,event_id,payload,observed_at) VALUES(?,?,?,?)",
-                (
-                    identifier(),
-                    entry.id,
-                    json.dumps(entry.model_dump(), ensure_ascii=False),
-                    stamp(),
-                ),
-            )
-            # Queue through the existing bot without constructing a delivery worker.
-            from backend.app.telegram import NotificationQueue
-
-            with app.state.db.connect() as c:
-                allowed = {
-                    r["chat_id"]
-                    for r in c.execute(
-                        "SELECT t.chat_id FROM telegram_links t JOIN users u ON u.id=t.user_id WHERE u.active=1"
-                    )
-                }
-            NotificationQueue(app.state.db, allowed).queue_change(original, entry)
+            save_entry(app.state.db, conn, original, entry)
             app.state.identity.audit(actor["id"], "event.review", entry.id)
         return public_entry(entry)
 
     @app.get("/api/me/state")
     def state(request: Request):
         uid = user(request)["id"]
+        personal = app.state.planning.state(uid)
         return {
-            **app.state.planning.state(uid),
+            **personal,
+            "planReminders": reminders.inbox(app.state.db, uid, conflicts=personal["conflicts"], year=config.catalog_year),
             "reminderDays": app.state.db.get_setting("registration-days:" + uid, [14, 7, 3, 1]),
         }
+
+    @app.put("/api/me/plan-reminders")
+    def plan_reminders(value: ConflictReminders, request: Request):
+        return reminders.configure(app.state.db, user(request)["id"], value)
+
+    @app.post("/api/me/plan-reminders/{reminder_id}")
+    def reminder_action(reminder_id: str, value: reminders.ReminderAction, request: Request):
+        return reminders.respond(app.state.db, user(request)["id"], reminder_id, value.action)
 
     @app.put("/api/me/registration-reminders")
     def reminder_settings(value: ReminderSettings, request: Request):
@@ -641,7 +767,20 @@ def create_service(config=None):
 
     @app.put("/api/me/plans/{event_id}")
     def plan(event_id: str, value: PlanInput, request: Request):
-        return app.state.planning.put(user(request)["id"], event_id, value)
+        uid = user(request)["id"]
+        # Never hold the planning transaction open while calling Google.
+        check = availability(app.state.google, uid, event_id) if value.decision == "going" else None
+        result = app.state.planning.put(uid, event_id, value, check)
+        if check:
+            result["googleCheck"] = check["status"]
+        return result
+
+    @app.get("/api/me/google/busy")
+    def google_busy(request: Request):
+        uid = user(request)["id"]
+        check = availability(app.state.google, uid)
+        reminders.inbox(app.state.db, uid, checked=check, year=config.catalog_year)
+        return check
 
     @app.get("/api/me/google")
     def google_status(request: Request):
@@ -663,7 +802,9 @@ def create_service(config=None):
 
     @app.delete("/api/me/google")
     def google_disconnect(request: Request):
-        app.state.google.disconnect(user(request)["id"])
+        uid = user(request)["id"]
+        app.state.google.disconnect(uid)
+        reminders.inbox(app.state.db, uid, checked={"status":"inactive", "conflicts":[]}, year=config.catalog_year)
         return {"ok": True}
 
     @app.post("/api/me/overview/draft")
@@ -675,9 +816,8 @@ def create_service(config=None):
 
     def overview_response(preview):
         return {
-            **draft_view(config, preview, app.state.db),
+            **{key: value for key, value in preview.items() if key not in {"parts", "text"}},
             "discovery": app.state.db.get_setting(job_key(config.catalog_year)),
-            "aiAvailable": config.model_enabled,
         }
 
     @app.get("/api/me/overview")
@@ -847,7 +987,11 @@ def create_service(config=None):
     @app.post("/api/me/telegram/link")
     def telegram_pair(request: Request):
         actor = user(request)
-        status = app.state.db.get_setting("worker", {}).get("bot", {})
+        heartbeat = max(
+            (app.state.db.get_setting(k, {}) for k in ("telegram-worker", "worker")),
+            key=lambda h: h.get("lastSeen", ""),
+        )
+        status = heartbeat.get("bot", {}) if heartbeat.get("lastSeen","") > (now()-timedelta(seconds=90)).isoformat() else {}
         username = status.get("username", "")
         if not config.telegram_token.get_secret_value() or not username:
             raise HTTPException(
@@ -884,6 +1028,9 @@ def create_service(config=None):
                     "DELETE FROM subscribers WHERE chat_id=?", (row["chat_id"],)
                 )
             conn.execute("DELETE FROM telegram_links WHERE user_id=?", (actor["id"],))
+            conn.execute("DELETE FROM pairings WHERE user_id=? AND kind='telegram'", (actor["id"],))
+            conn.execute("UPDATE notification_preferences SET channels=?,revision=revision+1 WHERE user_id=?", ('["in_app"]',actor["id"]))
+            conn.execute("DELETE FROM settings WHERE key=?", ("bot-link:"+actor["id"],))
         return {"ok": True}
 
     @app.post("/api/me/device/link")
@@ -974,8 +1121,8 @@ def create_service(config=None):
             app.state.db.lock(conn)
             app.state.db.lock(conn, 20261221)
             conn.execute(
-                "DELETE FROM settings WHERE key IN (?,?,?)",
-                ("google:" + user_id, "google-oauth:" + user_id, "registration-days:" + user_id),
+                "DELETE FROM settings WHERE key IN (?,?,?,?)",
+                ("google:" + user_id, "google-oauth:" + user_id, "registration-days:" + user_id, "plan-inbox:" + user_id),
             )
             conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
             conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
@@ -1046,6 +1193,16 @@ def create_service(config=None):
             now().astimezone(MSK).date(),
             now(),
             config.public_url,
+        )
+
+    @app.get("/downloads/internal-event-template.docx")
+    def download_internal_template():
+        path = ROOT / "frontend/dist/internal-event-template.docx"
+        if not path.is_file():
+            path = ROOT / "frontend/public/internal-event-template.docx"
+        return FileResponse(
+            path,
+            filename="Шаблон внутреннего мероприятия.docx",
         )
 
     @app.get("/downloads/MediaIntelCalendar.zip")

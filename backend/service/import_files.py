@@ -8,10 +8,9 @@ import zipfile
 from datetime import datetime, timedelta
 from xml.etree import ElementTree as ET
 
+from .contracts import MAX_ROWS
 from .documents import pdf_text
 
-MAX_FILE = 5_000_000
-MAX_ROWS = 500
 MONTHS = "Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь".split()
 ALIASES = {
     "title": (
@@ -119,7 +118,7 @@ def xlsx(archive):
         yield sheet.attrib["name"], rows
 
 
-def office(data, kind):
+def office(data, kind, *, ordered=False):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         files = archive.infolist()
         if (
@@ -138,13 +137,14 @@ def office(data, kind):
             paragraphs = []
             for n, node in enumerate(body, 1):
                 if node.tag.endswith("}tbl"):
-                    yield (
-                        f"Таблица {n}",
-                        [
-                            (i, [content(c) for c in row.findall("{*}tc")])
-                            for i, row in enumerate(node.findall("{*}tr"), 1)
-                        ],
-                    )
+                    rows = [
+                        (i, [content(c) for c in row.findall("{*}tc")])
+                        for i, row in enumerate(node.findall("{*}tr"), 1)
+                    ]
+                    if ordered:
+                        paragraphs.extend((n, cells) for _, cells in rows)
+                    else:
+                        yield f"Таблица {n}", rows
                 elif node.tag.endswith("}p"):
                     paragraphs.append((n, [content(node)]))
             yield "Word", paragraphs
