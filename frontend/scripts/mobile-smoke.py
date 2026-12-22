@@ -63,7 +63,11 @@ def check(context, device, url):
     event.tap()
     fits(page)
     modal.get_by_label("Заметка", exact=True).fill("Личная заметка " + device)
-    modal.get_by_text("Добавить в план", exact=True).tap()
+    # The desktop smoke check may already have added this event to the shared test account.
+    save = modal.get_by_role("button", name="Добавить в план", exact=True)
+    if not save.count():
+        save = modal.get_by_role("button", name="Сохранить заметку", exact=True)
+    save.tap()
     expect(modal).to_have_count(0)
     nav.get_by_text("Участие команды").tap()
     page.get_by_role("button", name="Моё", exact=True).tap()
