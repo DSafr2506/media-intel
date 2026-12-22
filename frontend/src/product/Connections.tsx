@@ -210,8 +210,8 @@ export function Connections({
       <section className="product-panel">
         <h2>Telegram</h2>
         <p>
-          План по понедельникам и уведомления об изменениях. Канал доставки
-          подключается отдельно от календаря.
+          В личном чате бота можно выбрать мероприятие, добавить его в план и проверить пересечения.
+          Для привязки нажмите «Подключить Telegram», затем Start в боте. Ссылка действует 10 минут.
         </p>
         {!state?.telegram ? (
           <button
@@ -231,6 +231,8 @@ export function Connections({
           </button>
         ) : (
           <>
+            <p><strong>/my</strong> — мой план · <strong>/catalog</strong> — каталог · <strong>/plan</strong> — подборка недели</p>
+            <p><strong>/alerts</strong> — включить напоминания · <strong>/quiet</strong> — выключить · <strong>/test</strong> — проверить доставку</p>
             <p>
               {state.telegram.active
                 ? "Рассылка включена"

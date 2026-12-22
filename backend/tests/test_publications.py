@@ -159,6 +159,56 @@ def test_private_endpoint(service_fixture, monkeypatch):  # noqa: F811
     assert client.post(path, json=body).status_code == 401
 
 
+def test_ai_edits_keep_conference_facts(service_fixture, monkeypatch):  # noqa: F811
+    import json
+    from backend.service.model_client import ModelClient
+    from backend.service.publication_edits import revise_choice
+
+    client, db, _, _, config = service_fixture
+    at = AT.replace(year=config.catalog_year)
+    monkeypatch.setattr("backend.service.api.now", lambda: at)
+    monkeypatch.setattr("backend.service.planning.now", lambda: at)
+    monkeypatch.setattr("backend.service.api.revise_choice", lambda c, db, value:
+                        revise_choice(c.model_copy(update={"model_enabled": True}), db, value))
+    e = entry().model_copy(update={
+        "service": "conference", "title": "IT-форум",
+        "start": at.replace(day=10).isoformat(), "end": at.replace(day=10, hour=16).isoformat(),
+        "checkedAt": at.isoformat(), "registrationDeadline": f"{at.year}-12-09",
+        "description": "Практика внедрения ИИ.", "price": "Бесплатно",
+    })
+    db.put("entries", e.id, e.model_dump())
+    choice = CHOICE.model_copy(update={"service": "conference", "start": at.date(),
+                                     "end": at.date().replace(day=11)}).model_dump(mode="json")
+    path = "/api/me/publication"
+    first = client.post(path, json=choice).json()
+    calls = []
+
+    def complete(self, messages, *args):
+        instruction = json.loads(messages[-1]["content"])["request"]
+        calls.append(instruction)
+        if "дату" in instruction:
+            return '{"unsupported":true}'
+        return '{"unsupported":false,"compact":true,"style":"business","emoji":false}'
+
+    monkeypatch.setattr(ModelClient, "complete", complete)
+    value = {"instruction": "Сделай короче, деловым тоном и без эмодзи", "choice": choice,
+             "signature": first["signature"]}
+    assert client.post(path + "/edit", json={**value, "signature": "0" * 64}).status_code == 409
+    assert not calls
+    reply = client.post(path + "/edit", json=value)
+    assert reply.status_code == 200, reply.text
+    result = reply.json()
+    text = "\n".join(result["parts"])
+    assert result["choice"]["ids"] == [e.id]
+    assert result["choice"]["style"] == "business"
+    assert all(fact in text for fact in ("IT-форум", "10.12.", "Москва", e.description, "Регистрация до 09.12."))
+    assert "📅" not in text and "Бесплатно" not in text
+    assert client.post(path + "/edit", json={**value, "instruction": "Подмени дату"}).status_code == 422
+    saved = client.post(path + "/history", json={"choice":result["choice"], "signature":result["signature"]})
+    assert saved.status_code == 200
+    assert saved.json()["history"][0]["parts"] == result["parts"]
+
+
 def test_selection_rules():
     from backend.service.publication_options import Options
 
@@ -238,9 +288,10 @@ def test_preliminary_undated_and_conflicting_entries_are_available():
 
 
 def test_manual_confirmation_requires_editor_and_expires_on_fact_change(
-    service_fixture,
-):  # noqa: F811
+    service_fixture, monkeypatch,  # noqa: F811
+):
     client, db, identity, uid, config = service_fixture
+    monkeypatch.setattr("backend.service.planning.now", lambda: AT.replace(year=config.catalog_year))
     from backend.tests.test_service import member_client, PASSWORD
     from backend.service.confirmations import annotate
     from backend.app.catalog import Entry
@@ -288,3 +339,40 @@ def test_manual_confirmation_requires_editor_and_expires_on_fact_change(
         x for x in client.get("/api/events").json()["entries"] if x["id"] == "real"
     )
     assert updated["manualConfirmation"] is None
+
+
+@pytest.mark.parametrize("country,city,seed,expected", [
+    ("  Russian  Federation ", "other", "", "russia"),
+    ("РФ", "other", "", "russia"),
+    ("", "moscow", "", "russia"),
+    ("", "other", "Россия", "russia"),
+    ("Китай", "other", "Россия", "abroad"),
+    ("", "online", "Канада", "abroad"),
+    ("Уточняется", "other", "", "unknown"),
+    ("", "online", "", "unknown"),
+    ("Китай", "spb", "", "unknown"),
+])
+def test_publication_regions(country, city, seed, expected):
+    from backend.service.publication_options import matches
+    event = entry().model_copy(update=dict(country=country, city=city, attendanceMode="hybrid"))
+    def selected(area):
+        return matches(event, CHOICE.model_copy(update=dict(geography=area, verifiedOnly=False)), AT, seed)
+    assert [a for a in ("russia", "abroad", "unknown") if selected(a)] == [expected]
+    assert selected("online")
+
+
+def test_date_only_registration():
+    from datetime import timedelta
+    from backend.app.deadlines import deadline_info
+    from backend.service.publication_options import matches
+    from backend.service.publication_text import card
+    event = entry(registrationDeadline="2026-12-10")
+    options = CHOICE.model_copy(update={"format": "reminder"})
+    assert matches(event, options, AT)
+    assert deadline_info(event, AT)["days"] == 1
+    assert "Регистрация до 10.12.2026\n" in card(event, 1, {}, options, AT, [])
+    assert not deadline_info(event, AT + timedelta(days=1))["closed"]
+    assert deadline_info(event, AT + timedelta(days=2))["closed"]
+    event.registrationDeadline = "2026-12-09T09:00:00+00:00"
+    assert not matches(event, options, AT)
+    assert "Регистрация завершена" in card(event, 1, {}, options, AT, [])

@@ -1,3 +1,5 @@
+import { DeadlineBadge } from "./Deadlines";
+import { GeographyBadge } from "./Geography";
 import { useEffect, useRef, useState } from "react";
 import {
   cityLabel,
@@ -92,6 +94,7 @@ export function Publication({
   const [name, setName] = useState("");
   const [opening, setOpening] = useState("");
   const [closing, setClosing] = useState("");
+  const [instruction, setInstruction] = useState("");
   const [post, setPost] = useState<
     (Post & { choice: Choice; catalog: string }) | null
   >(null);
@@ -173,6 +176,7 @@ export function Publication({
     setPeriod(t.period);
     setOpt({
       ...t.options,
+      verifiedOnly: false,
       ...(t.period === "custom" ? {} : range(periods, t.period)),
     });
     setPicks(null);
@@ -345,6 +349,25 @@ export function Publication({
               </button>
             </div>
           ))}
+          <details>
+            <summary>Попросить ИИ отредактировать пост</summary>
+            <label>
+              Запрос на правку
+              <textarea value={instruction} maxLength={500}
+                placeholder="Сделай короче и убери эмодзи"
+                onChange={(e) => setInstruction(e.target.value)} />
+            </label>
+            <p className="small muted">ИИ меняет тон и состав дополнительных блоков. Даты, города, описания и дедлайны берутся из карточек.</p>
+            <button className="btn" disabled={busy || !active || !!dirty || !instruction.trim()}
+              onClick={() => void run(async () => {
+                const result = await request<Post & { choice: Choice }>(path + "/edit", {
+                  instruction, choice: post.choice, signature: post.signature,
+                });
+                setPost({ ...result, catalog });
+                setInstruction("");
+                setMessage("Правки применены к предпросмотру.");
+              })}>Обновить предпросмотр</button>
+          </details>
           <details>
             <summary>Редактировать вступление и заключение</summary>
             <label>
@@ -699,10 +722,6 @@ export function Publication({
               </div>
             ))}
           </details>
-          <label className="checkbox-label">
-            <input type="checkbox" checked={!!opt.verifiedOnly} onChange={() => change({verifiedOnly: !opt.verifiedOnly}, true)}/>
-            Только подтверждённые мероприятия
-          </label>
           <p className="small muted">События без даты доступны при любом периоде. В тексте они помечаются «Дата уточняется».</p>
           <p className="small muted">
             События каталога · {opt.start.split("-").reverse().join(".")}–
@@ -781,7 +800,9 @@ export function Publication({
                       }}
                     />
                     <span>
+                  <GeographyBadge entry={e} />
                       {e.title}
+                      <DeadlineBadge entry={e} />
                       <small>
                         {entryWhen(e)} · {cityLabel(e)} · {e.manualConfirmation ? "Подтверждено вручную" : e.verificationStatus === "verified" ? "Проверено" : "Требует подтверждения"}
                         {selection?.clashes.includes(e.id)

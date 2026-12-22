@@ -496,3 +496,39 @@ def test_manual_refresh_includes_registry_and_returns_discovery(service, monkeyp
     card = next(e for e in entries if e.get("editionId"))
     assert card["announcement"]["url"] == raw["website"]
     assert card["verificationStatus"] == "pending"
+
+
+def test_brief_refresh_permissions_and_cooldown(service, monkeypatch):
+    client, db, identity, _, config = service
+    path = "/api/events/real/brief"
+    original = next(row for row in db.rows("entries") if row["id"] == "real")
+    db.put("entries", "real", {**original,
+        "start": f"{config.catalog_year}-12-30T10:00:00+03:00",
+        "end": f"{config.catalog_year}-12-30T12:00:00+03:00"})
+    body = {"revision": next(e["revision"] for e in client.get("/api/events").json()["entries"] if e["id"] == "real")}
+    with member_client(client, db, identity, config) as member:
+        login = member.post("/api/auth/login", json={"email": "member@example.org", "password": PASSWORD})
+        member.headers["X-CSRF-Token"] = login.json()["csrf"]
+        assert member.post(path, json=body).status_code == 403
+    assert client.post(path, json={"revision": "old"}).status_code == 409
+    assert client.post(path, json=body).status_code == 409
+    monkeypatch.setattr("backend.service.api.public_brief", lambda *args: {"aiDescription": "Текст"})
+    assert client.post(path, json=body).status_code == 202
+    job = db.get_setting("brief-refresh:real")
+    assert client.post(path, json=body).status_code == 202
+    assert job == db.get_setting("brief-refresh:real")
+    db.setting("brief-refresh:real", {**job, "status": "ready"})
+    assert client.post(path, json=body).status_code == 429
+
+
+def test_registration_preferences(service):
+    client, db, identity, _, config = service
+    path = "/api/me/registration-reminders"
+    assert client.get("/api/me/state").json()["reminderDays"] == [14, 7, 3, 1]
+    assert client.put(path, json={"days": [8]}).status_code == 422
+    assert client.put(path, json={"days": [1, 7, 1]}).json()["reminderDays"] == [7, 1]
+    with member_client(client, db, identity, config) as member:
+        member.post("/api/auth/login", json={"email": "member@example.org", "password": PASSWORD})
+        assert member.get("/api/me/state").json()["reminderDays"] == [14, 7, 3, 1]
+    assert client.put(path, json={"days": []}).status_code == 200
+    assert client.get("/api/me/state").json()["reminderDays"] == []

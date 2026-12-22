@@ -332,3 +332,36 @@ def test_local_demo_does_not_advertise_loopback(setup):
         readable_summary("Обсудят cloud native computing и AI infrastructure.")
         == "Обсудят облачные вычисления и инфраструктуру для ИИ."
     )
+
+
+def test_long_brief_matches_each_sentence():
+    text = "Обсудят применение машинного обучения в медицине. Разберут практику анализа данных."
+    item = Brief(**{**ANSWER, "quote": text, "summary": text})
+    assert grounded(item, text)
+    assert not grounded(item.model_copy(update={"summary": text + " Обсудят маркетинг."}), text)
+    assert not grounded(item.model_copy(update={"summary": text + " " + text}), text)
+
+
+def test_refresh_preserves_valid_brief_on_rejection(monkeypatch, setup):
+    from backend.service.briefs import fingerprint, refresh_request, PROMPT
+    db, config, entries, worker = setup
+    calls = provider(monkeypatch, [ANSWER])
+    worker.run()
+    e = entries[0]
+    key = "ai-summary:" + e.id
+    db.setting(key, {**db.get_setting(key), "fingerprint": fingerprint(config, e, PROMPT)})
+    worker.run()
+    assert len(calls) == 1
+    job = dict(status="pending", fingerprint=fingerprint(config, e))
+    db.setting("brief-refresh:" + e.id, job)
+    calls = provider(monkeypatch, [dict(ANSWER, summary="Обсудят рекламу.")])
+    worker.run()
+    worker.run()
+    assert len(calls) == 1
+    assert refresh_request(db, config, e)["status"] == "failed"
+    assert public_brief(db, config, e)["aiDescription"] == ANSWER["summary"]
+    db.setting("brief-refresh:" + e.id, job)
+    provider(monkeypatch, [dict(ANSWER, summary=TEXT)])
+    worker.run()
+    assert refresh_request(db, config, e)["status"] == "ready"
+    assert public_brief(db, config, e)["aiDescription"] == TEXT

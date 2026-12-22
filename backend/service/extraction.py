@@ -75,15 +75,22 @@ class Fact(BaseModel):
     quote: str = Field(min_length=1, max_length=600)
 
 
+class MissingFact(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    field: FieldName
+    value: Literal[""]
+    quote: Literal[""]
+
+
 class Response(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    facts: list[Fact] = Field(max_length=24)
+    facts: list[Fact | MissingFact] = Field(max_length=24)
 
 
 SCHEMA = Response.model_json_schema()
 VERSION = "edition-2-" + digest(INSTRUCTIONS + json.dumps(SCHEMA, sort_keys=True))[:12]
 DEADLINE = re.compile(
-    r"deadline|submit|submission|early.?bird|registration (?:closes|until|by|opens)|при[её]м заяв|дедлайн|регистраци\w* (?:до|откры|закр)|подач\w* (?:стат|заяв)|截止",
+    r"deadline|submit|submission|early.?bird|register by|registration (?:closes|until|by|opens|ends|extended)|при[её]м заяв|дедлайн|окончание регистрации|регистраци\w* (?:участников )?(?:до|откры|закр|заверш|продлен)|подач\w* (?:стат|заяв)|截止",
     re.I,
 )
 BID = re.compile(
@@ -140,7 +147,7 @@ def matching(name, seed):
     )
 
 
-def direct_facts(body, seed, announcement):
+def direct_facts(body, seed, announcement, *, descriptions=None):
     """Preserve native JSON values, never convert a date-only value to Moscow time."""
     facts = []
 
@@ -168,6 +175,10 @@ def direct_facts(body, seed, announcement):
                 or not str(obj.get("startDate", "")).startswith(f"{seed.year}-")
             ):
                 continue
+            if descriptions is not None and isinstance(obj.get("description"), str):
+                visible = TextPage()
+                visible.feed(obj["description"][:12000])
+                descriptions.append(" ".join(visible.parts))
             prefix = f"script[{index}].event[{position}]."
             for field, key in (
                 ("title", "name"),
@@ -232,6 +243,8 @@ def direct_facts(body, seed, announcement):
             str(seed.year)
         ):
             continue
+        if descriptions is not None and entry.description:
+            descriptions.append(entry.description)
         add("title", entry.title, "adapter", "title")
         add("eventDate", entry.evidence["date"].split("; ")[0], "adapter", "date")
         add("address", entry.evidence["location"], "adapter", "location")
@@ -280,12 +293,12 @@ MONTH = (
     r"Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?|"
     r"января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)"
 )
-DAY = r"(?:0?[1-9]|[12]\d|3[01])"
-DAYS = rf"{DAY}(?:\s*(?:[-–—]|to|по)\s*{DAY})?"
+DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+DAYS = rf"{DAY}(?:\s*(?:[-–—&]|\b(?:to|through|по|and|и)\b)\s*{DAY})?"
 WRITTEN_DATE = re.compile(
-    rf"(?<!\w)(?:{DAY}\s+{MONTH}\s*(?:to|[-–—])\s*{DAY}\s+{MONTH}|"
-    rf"{MONTH}\s+{DAY}\s*(?:to|[-–—])\s*{MONTH}\s+{DAY}|"
-    rf"{DAYS}\s+{MONTH}|{MONTH}\s+{DAYS}),?\s+20\d\d(?!\d)",
+    rf"(?<!\w)(?:{DAY}\s+{MONTH}\s*(?:to|through|по|[-–—])\s*{DAY}\s+{MONTH}|"
+    rf"{MONTH}\s+{DAY}\s*(?:to|through|по|[-–—])\s*{MONTH}\s+{DAY}|"
+    rf"{DAYS}\s+(?:of\s+)?{MONTH}|{MONTH}\s+{DAYS}),?\s+20\d\d(?!\d)",
     re.I,
 )
 NON_EVENT = re.compile(
@@ -402,7 +415,16 @@ def validate(raw, seed, chunk, requested):
     if not anchor or BID.search(visible[:250]):
         return [], len(data["facts"])
     accepted = []
+    missing = 0
     for obj in data["facts"]:
+        if isinstance(obj, dict) and obj.get("value") == obj.get("quote") == "":
+            try:
+                MissingFact.model_validate(obj)
+            except ValidationError:
+                pass
+            else:
+                missing += 1
+                continue
         try:
             item = Fact.model_validate(obj)
         except ValidationError:
@@ -454,7 +476,7 @@ def validate(raw, seed, chunk, requested):
             f["field"] == item.field and f["value"] == item.value for f in accepted
         ):
             accepted.append({**item.model_dump(), "method": "model", "anchor": anchor})
-    return accepted, len(data["facts"]) - len(accepted)
+    return accepted, len(data["facts"]) - len(accepted) - missing
 
 
 def requested_fields(facts):

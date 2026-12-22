@@ -195,8 +195,10 @@ def extract(html, source, checked_at):
             if not isinstance(reg, str) or not reg.startswith('https://'):
                 reg = ''
             status_raw = str(obj.get('eventStatus') or offer.get('availability') or '')
-            cancelled = status_raw.endswith('/EventCancelled')
-            explicit_active = status_raw.endswith(('/EventScheduled', '/InStock', '/LimitedAvailability'))
+            cancelled = source.official and status_raw.endswith('/EventCancelled')
+            explicit_active = status_raw.endswith((
+                '/EventScheduled', '/EventRescheduled', '/InStock', '/LimitedAvailability',
+            ))
             evidence = {'date': str(raw_start or ''), 'location': json.dumps(location, ensure_ascii=False), 'status': status_raw}
             identity = str(obj.get('@id') or event_url) + '|' + (start[:4] if start else 'undated')
             if sum(1 for x in objects if (x.get('url') or source.url) == event_url) > 1 and not obj.get('@id'):

@@ -1,26 +1,14 @@
+import { GeographyBadge } from "./Geography";
 import { useEffect, useRef, useState } from "react";
 import { request } from "./api";
 import type { LiveEntry } from "./Product";
 import { CITY_LABELS, TOPICS, entryWhen } from "../domain/local-events";
+import { TalksBadge, talkKey, talkTime } from "./TeamTalks";
 
 type Preferences = { cities: string[]; topics: string[]; revision: number };
-type AutoDraft = {
-  status: string;
-  parts?: string[];
-  asOf?: string;
-  model?: string;
-  reviewRequired?: boolean;
-  count?: number;
-  summaryCount?: number;
-  start?: string;
-  end?: string;
-};
 type Digest = {
   year: number;
   discovery?: { state: string; total: number; completed: number; found: number };
-  aiAvailable?: boolean;
-  aiDraft?: AutoDraft;
-  aiWeek?: AutoDraft;
   preferences: Preferences;
   asOf: string;
   conferenceStart: string;
@@ -31,13 +19,12 @@ type Digest = {
   events: LiveEntry[];
   heldCount: number;
   undatedCount: number;
-  parts: string[];
 };
 const toggle = (values: string[], id: string) =>
   values.includes(id) ? values.filter((v) => v !== id) : [...values, id];
 const date = (value: string) => value.split("-").reverse().join(".");
 
-export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
+export function Overview({ entries, onOpen }: { entries: LiveEntry[]; onOpen: (id: string) => void }) {
   const [collectionMessage, setCollectionMessage] = useState("");
   const [data, setData] = useState<Digest | null>(null);
   const [draft, setDraft] = useState<Preferences | null>(null);
@@ -45,7 +32,6 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [feed, setFeed] = useState("");
-  const [copied, setCopied] = useState<number | null>(null);
   useEffect(() => {
     let alive = true;
     async function refresh() {
@@ -86,10 +72,29 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
   }
   if (!data || !draft)
     return <div role="status">{error || "Собираем обзор…"}</div>;
-  const parts = data.aiDraft?.parts ?? data.parts;
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.preferences);
+  const upcomingTalks = entries
+    .filter(entry => entry.status !== "cancelled" && entry.teamTalks?.talks.length &&
+      (!entry.end || Date.parse(entry.end) > Date.now()))
+    .sort((a, b) => (a.start ? Date.parse(a.start) : Infinity) -
+      (b.start ? Date.parse(b.start) : Infinity) || a.title.localeCompare(b.title));
   return (
     <div className="product-settings">
+      {upcomingTalks.length > 0 && <section className="product-panel" aria-label="Выступления команды">
+        <h2>Выступления команды</h2>
+        <ul className="overview-events">
+          {upcomingTalks.map(entry => <li key={entry.id}>
+            <button type="button" className="overview-link" onClick={() => onOpen(entry.id)}>{entry.title}</button>
+            <TalksBadge value={entry.teamTalks} />
+            <p className="small muted">{entryWhen(entry)}</p>
+            <ul>{entry.teamTalks?.talks.map(talk =>
+              <li key={talkKey(talk)}>
+                {talk.employeeName} · {talk.title}{talk.status === "review" && " · на согласовании"}
+                {talk.startsAt && ` · ${talkTime(talk.startsAt, entry.eventZone)}`}
+              </li>)}</ul>
+          </li>)}
+        </ul>
+      </section>}
       <p className="notice">Только мероприятия {data.year} года, которые ещё не завершились. Подборки ограничены концом года.</p>
       <section className="product-panel">
         <h2>Обновление мероприятий</h2>
@@ -128,7 +133,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
       <section className="product-panel">
         <h2>Что включать в обзор</h2>
         <p>
-          Только проверенные мероприятия. Конференции — во всех локациях, ивенты
+          Конференции — во всех локациях, ивенты
           — в выбранных городах. Обзор обновляется каждую минуту.
         </p>
         <fieldset>
@@ -179,7 +184,6 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
                 setData(value);
                 if (value.discovery?.state === "done") setCollectionMessage("");
                 setDraft(value.preferences);
-                setCopied(null);
               })
             }
           >
@@ -223,7 +227,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
             {date(start)}–{date(end)} · МСК
           </p>
           {entries.length === 0 ? (
-            <p>Проверенных мероприятий на этот период пока нет.</p>
+            <p>На этот период пока нет событий в обзоре.</p>
           ) : (
             <ul className="overview-events">
               {entries.map((entry) => (
@@ -234,6 +238,7 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
                   >
                     {entry.title}
                   </button>
+                  <GeographyBadge entry={entry} />
                   {entry.aiDescription && <p>{entry.aiDescription}</p>}
                   <p className="small muted">
                     {entryWhen(entry)} ·{" "}
@@ -256,52 +261,6 @@ export function Overview({ onOpen }: { onOpen: (id: string) => void }) {
           быть неполной.
         </p>
       )}
-      <section className="product-panel">
-        <h2>Сообщение для чата компании</h2>
-        <p className="small muted">
-          В подборку входят только проверенные мероприятия. Личные заметки и отметки об участии остаются в вашем плане.
-        </p>
-        <p role="status">
-          {!data.aiAvailable ? "ИИ отключён. Подборка собрана по шаблону."
-            : data.aiDraft?.count ? `Справки ИИ · ${data.aiDraft.summaryCount ?? 0} из ${data.aiDraft.count}. Перед отправкой сверьте текст с источниками.`
-            : "В этом периоде пока нет проверенных мероприятий."}
-        </p>
-        {data.aiWeek && (
-          <details>
-            <summary>Недельный обзор{data.aiWeek.start && data.aiWeek.end &&
-              ` · ${date(data.aiWeek.start)}–${date(data.aiWeek.end)}`}</summary>
-            {data.aiWeek.parts?.map((part, i) => (
-              <div key={i}>
-                <label>Недельный обзор {i + 1}
-                  <textarea className="overview-message" readOnly value={part} onFocus={e => e.currentTarget.select()} />
-                </label>
-                <button className="btn" disabled={!data.aiWeek?.count} onClick={() =>
-                  void run(async () => {
-                    await navigator.clipboard.writeText(part);
-                    setCopied(-i - 1);
-                  })}>Скопировать недельный обзор {i + 1}</button>
-                {copied === -i - 1 && <span role="status"> Скопировано</span>}
-              </div>
-            ))}
-          </details>
-        )}
-        {parts.map((part, i) => (
-          <div key={i}>
-            <label>
-              Сообщение {i + 1} из {parts.length}
-              <textarea className="overview-message" readOnly value={part}
-                aria-label={`Сообщение ${i + 1} из ${parts.length}`}
-                onFocus={e => e.currentTarget.select()} />
-            </label>
-            <button className="btn" disabled={data.aiDraft?.count === 0} onClick={() =>
-              void run(async () => {
-                await navigator.clipboard.writeText(part);
-                setCopied(i);
-              })}>Скопировать сообщение {i + 1}</button>
-            {copied === i && <span role="status"> Скопировано</span>}
-          </div>
-        ))}
-      </section>
       <section className="product-panel">
         <h2>Автоматический календарь обзора</h2>
         <p>

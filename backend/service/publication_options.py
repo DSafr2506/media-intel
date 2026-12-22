@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.app.deadlines import deadline_info
+from backend.app.config import ROOT
 from backend.app.catalog import MSK, parse_time, verification
 
 from .identity import identifier, stamp
@@ -42,7 +44,7 @@ class Options(BaseModel):
     service: Literal["conference", "summit", "local", "all"]
     start: date
     end: date
-    geography: Literal["all", "moscow", "spb", "both", "russia", "abroad", "online"] = (
+    geography: Literal["all", "moscow", "spb", "both", "russia", "abroad", "unknown", "online"] = (
         "all"
     )
     topics: list[Topic] = Field(default_factory=list, max_length=8)
@@ -125,7 +127,19 @@ def days(entry):
     )
 
 
-def matches(e, opt, at):
+COUNTRIES = json.loads((ROOT / "frontend/src/data/geography.json").read_text())
+
+
+def region(e, registry_country=""):
+    country = " ".join((e.country.strip() or registry_country).casefold().split())
+    if country in COUNTRIES["unknown"]:
+        return "russia" if e.city in ("moscow", "spb") else "unknown"
+    if country in COUNTRIES["russia"]:
+        return "russia"
+    return "unknown" if e.city in ("moscow", "spb") else "abroad"
+
+
+def matches(e, opt, at, registry_country=""):
     if e.isDemo or (e.end and parse_time(e.end) <= at):
         return False
     if (
@@ -148,20 +162,15 @@ def matches(e, opt, at):
     mode = e.attendanceMode or ("online" if e.city == "online" else "")
     if opt.attendance != "all" and mode != opt.attendance:
         return False
-    russian = e.city in ("moscow", "spb") or e.country.casefold() in (
-        "россия",
-        "ru",
-        "rus",
-        "russia",
-        "российская федерация",
-    )
+    area = region(e, registry_country)
     if not dict(
         all=True,
         moscow=e.city == "moscow",
         spb=e.city == "spb",
         both=e.city in ("moscow", "spb"),
-        russia=russian,
-        abroad=bool(e.country and not russian and e.city != "online"),
+        russia=area == "russia",
+        abroad=area == "abroad",
+        unknown=area == "unknown",
         online=mode in ("online", "hybrid"),
     )[opt.geography]:
         return False
@@ -182,10 +191,9 @@ def matches(e, opt, at):
         if cost != opt.cost:
             return False
     if opt.deadlines or opt.format == "reminder":
-        return bool(
-            e.registrationDeadline
-            and at < parse_time(e.registrationDeadline) <= at + timedelta(days=7)
-        )
+        info = deadline_info(e, at)
+        return bool(info and not info["closed"] and 0 <= info["days"] <= 7
+                    and verification(e, at)[0] == "verified")
     return True
 
 

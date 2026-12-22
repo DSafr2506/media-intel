@@ -21,6 +21,6 @@ it("applies editorial presets without carrying over event IDs", () => {
   expect(templates.every((t) => !("ids" in t.options))).toBe(true);
   expect(templates.find((t) => t.id === "weekly")?.options.end).toBe("2027-01-07");
   expect(templates.find((t) => t.id === "manager")?.options.limit).toBe(5);
-  expect(blocks("short")).not.toContain("summary");
-  expect(blocks("extended")).toContain("speakers");
+  expect(blocks("short")).toEqual(expect.arrayContaining(["summary", "date", "place", "deadline"]));
+  expect(blocks("extended")).not.toContain("speakers");
 });

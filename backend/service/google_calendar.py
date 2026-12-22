@@ -10,6 +10,7 @@ import httpx
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from .identity import now, stamp, digest
+from .team_attendance import LABELS
 from sqlalchemy import text
 
 SCOPE = "https://www.googleapis.com/auth/calendar.app.created"
@@ -19,16 +20,38 @@ API = "https://www.googleapis.com/calendar/v3"
 
 def event_body(entry):
     all_day = entry.get("allDay", False)
-    date = lambda value: {"date": value[:10]} if all_day else {"dateTime": value}
-    return {
-        "summary": entry["title"],
+
+    def date(value):
+        return {"date": value[:10]} if all_day else {"dateTime": value}
+
+    team_status = entry.get("teamStatus")
+    label = LABELS.get(team_status)
+    if entry.get("talkEvent"):
+        description = "Мероприятие — " + entry["talkEvent"] + "\nПродолжительность ориентировочная."
+    elif entry.get("isInternal"):
+        description = "Внутреннее мероприятие"
+    else:
+        description = "Источник: " + entry["sourceUrl"]
+    body = {
+        "summary": f"{label} — {entry['title']}" if label else entry["title"],
         "location": entry.get("address", ""),
-        "description": "Источник: " + entry["sourceUrl"],
+        "description": description,
         "start": date(entry["start"]),
         "end": date(entry["end"]),
         "transparency": "transparent" if entry.get("transparent") else "opaque",
         "status": "confirmed",
     }
+    if team_status in ("attending", "review"):
+        body["colorId"] = "10" if team_status == "attending" else "5"
+    return body
+
+
+def managed_body(entry, user_id):
+    return {
+        **event_body(entry),
+        "extendedProperties": {"private": {"mediaIntelOwner": digest(user_id)}},
+    }
+
 
 
 class GoogleCalendar:
@@ -72,10 +95,28 @@ class GoogleCalendar:
             "needsReconnect": value.get("needsReconnect", False) if value else False,
         }
 
+    def plan_sync_status(self, user_id):
+        value = self.read(user_id) if self.enabled else None
+        if not value or value.get("mode") != "plan":
+            return {}
+        held = set()
+        remote = value.get("events", {})
+        statuses = {}
+        for entry in self.planning.google_plan_entries(user_id, held):
+            if entry.get("cancelled"):
+                continue
+            fingerprint = digest(json.dumps(managed_body(entry, user_id), sort_keys=True))
+            statuses[entry["id"]] = (
+                "error" if value.get("error") or value.get("needsReconnect")
+                else "synced" if remote.get(entry["id"], {}).get("hash") == fingerprint
+                else "pending"
+            )
+        return {**statuses, **dict.fromkeys(held, "held")}
+
     def start(self, actor, mode, target="app"):
         if target == "primary" and mode != "plan":
             raise HTTPException(
-                422, "В основной календарь добавляется только участие «Пойду»"
+                422, "В основной календарь добавляются личные и согласованные события"
             )
         if not self.enabled:
             raise HTTPException(503, "Администратор ещё не настроил подключение Google")
@@ -331,9 +372,9 @@ class GoogleCalendar:
                 )
                 held = set()
                 entries = (
-                    self.overview.calendar_entries(user_id)
+                    self.overview.calendar_entries(user_id, held=held)
                     if value["mode"] == "overview"
-                    else self.planning.calendar_entries(user_id, held=held)
+                    else self.planning.google_plan_entries(user_id, held)
                 )
                 desired = {e["id"]: e for e in entries if not e.get("cancelled")}
                 for entry_id in set(value["events"]) - set(desired) - held:
@@ -356,10 +397,7 @@ class GoogleCalendar:
                 for entry_id, entry in desired.items():
                     if getattr(self, "stop", None) is not None and self.stop.is_set():
                         return
-                    body = event_body(entry)
-                    body["extendedProperties"] = {
-                        "private": {"mediaIntelOwner": digest(user_id)}
-                    }
+                    body = managed_body(entry, user_id)
                     fingerprint = digest(json.dumps(body, sort_keys=True))
                     previous = value["events"].get(entry_id)
                     if previous and previous["hash"] == fingerprint:
@@ -381,6 +419,8 @@ class GoogleCalendar:
                             path, headers=headers, json={**body, "id": remote_id}
                         )
                         if response.status_code == 409:
+                            if primary:
+                                self.check_owned(client, path, remote_id, headers, user_id)
                             response = client.put(
                                 path + "/" + remote_id, headers=headers, json=body
                             )

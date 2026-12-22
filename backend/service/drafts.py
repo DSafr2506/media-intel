@@ -10,6 +10,8 @@ from backend.app.catalog import MSK, Entry, parse_time, verification
 
 from .briefs import (
     PROMPT,
+    DETAILED_PROMPT,
+    refresh_request,
     QUESTIONS,
     Briefs,
     brief_notice,
@@ -46,14 +48,15 @@ def generate_briefs(config, entries, db):
     schema["properties"]["events"].update(minItems=len(entries), maxItems=len(entries))
     schema["$defs"]["Brief"]["properties"]["id"]["enum"] = list(aliases)
     client = ModelClient(config, db)
+    detailed = any(len(f["description"]) >= 200 for f in facts)
     raw = client.complete(
         [
-            {"role": "system", "content": PROMPT},
+            {"role": "system", "content": DETAILED_PROMPT if detailed else PROMPT},
             {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
         ],
         schema,
         "briefs",
-        min(4000, 400 * len(entries) + 200),
+        min(4000, 650 * len(entries) + 200),
     )
     result = Briefs.model_validate_json(raw)
     by_id = {b.id: b for b in result.events}
@@ -95,7 +98,7 @@ def compose_draft(config, overview, summaries, week=False):
     ]
     used = {}
     for i, e in enumerate(entries, 1):
-        block = f"{i}. " + event_block(Entry.model_validate(e))
+        block = f"{i}. " + event_block(Entry.model_validate(e), parse_time(overview["asOf"]))
         if summaries.get(e["id"]):
             used[e["id"]] = summaries[e["id"]]
             block += "\n\n" + used[e["id"]]
@@ -191,7 +194,9 @@ class DigestWorker:
             if self.stop and self.stop.is_set():
                 return
             current = cached(self.db, self.config, entry)
-            if current and (
+            job = refresh_request(self.db, self.config, entry)
+            requested = job.get("status") == "pending"
+            if not requested and current and (
                 current.get("status") != "retry" or current["retryAt"] > at.isoformat()
             ):
                 continue
@@ -204,7 +209,7 @@ class DigestWorker:
             content = digest(
                 json.dumps(
                     [
-                        PROMPT,
+                        DETAILED_PROMPT,
                         model_identity(self.config),
                         entry.title,
                         entry.topics,
@@ -216,6 +221,12 @@ class DigestWorker:
             previous = self.db.get_setting(key, {})
             same = previous.get("content") == content
             retrying = same and previous.get("status") == "retry"
+            if requested:
+                if not source:
+                    self.db.setting("brief-refresh:" + entry.id, {**job, "status": "failed"})
+                    continue
+                pending = [(entry.model_copy(update={"description": source}), token, content, False, job)]
+                break
             if same and not retrying:
                 self.db.setting(key, {**previous, "fingerprint": token})
             elif not source:
@@ -234,6 +245,7 @@ class DigestWorker:
                         token,
                         content,
                         retrying,
+                        None,
                     )
                 )
             if len(pending) == 3 or (pending and pending[-1][3]):
@@ -242,18 +254,26 @@ class DigestWorker:
             return
         try:
             briefs = generate_briefs(self.config, [p[0] for p in pending], self.db)
-        except ModelError:
-            # One provider outage must not exhaust the shared monthly allowance.
-            self.db.setting(
-                "brief-retry:" + model_identity(self.config),
-                {"after": (now() + timedelta(hours=6)).isoformat()},
-            )
-            return
+        except ModelError as error:
+            if error.code not in {"schema", "empty", "incomplete"}:
+                # One provider outage must not exhaust the shared monthly allowance.
+                self.db.setting(
+                    "brief-retry:" + model_identity(self.config),
+                    {"after": (now() + timedelta(hours=6)).isoformat()},
+                )
+                return
+            briefs = {}
         except (ValueError, TypeError, KeyError, IndexError):
             # A malformed batch must not block unrelated cards that follow it.
             briefs = {}
-        for entry, token, content, retrying in pending:
+        for entry, token, content, retrying, refresh in pending:
             brief = briefs.get(entry.id, {})
+            if refresh:
+                self.db.setting("brief-refresh:" + entry.id, {
+                    **refresh, "status": "ready" if brief else "failed",
+                })
+                if not brief:
+                    continue
             if not brief and not retrying:
                 self.db.setting(
                     "ai-summary:" + entry.id,

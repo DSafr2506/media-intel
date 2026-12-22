@@ -6,6 +6,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
+    public detail?: unknown,
   ) {
     super(message);
   }
@@ -15,6 +16,7 @@ export async function request<T>(
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
   timeout = 15000,
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
@@ -24,10 +26,11 @@ export async function request<T>(
       credentials: "same-origin",
       signal: controller.signal,
       headers: {
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(body !== undefined ? { "Content-Type": body instanceof Blob ? "application/octet-stream" : "application/json" } : {}),
+        ...extraHeaders,
         "X-CSRF-Token": csrf,
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: body instanceof Blob ? body : JSON.stringify(body) }),
     });
     const value = await response.json().catch(() => null);
     if (!response.ok) {
@@ -37,7 +40,7 @@ export async function request<T>(
           : response.status === 422
             ? "Проверьте заполненные поля"
             : "Не удалось выполнить запрос";
-      throw new ApiError(message, response.status);
+      throw new ApiError(message, response.status, value?.detail);
     }
     return value as T;
   } catch (error) {

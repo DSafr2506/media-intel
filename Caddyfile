@@ -1,6 +1,11 @@
 {$DOMAIN} {
     encode gzip zstd
-    request_body {
+    @imports path /api/imports/*
+    request_body @imports {
+        max_size 5MB
+    }
+    @regular not path /api/imports/*
+    request_body @regular {
         max_size 256KB
     }
     reverse_proxy api:8000

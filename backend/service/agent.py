@@ -1,7 +1,7 @@
 """One worker graph. Durable jobs stay in SQL, credentials stay outside graph state."""
 
 from threading import Lock
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -12,6 +12,14 @@ from .resolution import run_resolution
 from .schedule import collection_due, next_collection
 from .updates import run_updates
 from .verification import policy_key, run_verification
+
+
+class DocumentJob(TypedDict):
+    batch_id: str
+    document_id: str
+    ai_format: NotRequired[str]
+    ai_program: NotRequired[bool]
+    staff: NotRequired[list[str]]
 
 
 class AgentState(TypedDict, total=False):

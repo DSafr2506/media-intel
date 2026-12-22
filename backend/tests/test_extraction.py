@@ -11,6 +11,7 @@ from backend.service.discovery_jobs import job_key, results
 from backend.service.documents import snapshot
 from backend.service.extraction import (
     FIELDS,
+    SCHEMA,
     VERSION,
     direct_facts,
     excerpts,
@@ -20,7 +21,7 @@ from backend.service.extraction import (
     requested_fields,
 )
 from backend.service.extraction_jobs import current_results, run_extraction
-from backend.service.model_client import ModelClient
+from backend.service.model_client import ModelClient, ModelError, validated_json
 from backend.service.registry import seed_registry, discovery_inputs
 from backend.service.storage import Storage
 
@@ -125,6 +126,18 @@ def test_precise_deadline_missing_context_and_unrequested_fields(store):
         ["eventDate"],
     )
     assert out == ([], 2)
+
+
+def test_missing_fact_does_not_discard_supported_fields(store):
+    text = "Test Forum 2027. Конференция в Москве."
+    valid = fact("city", "Москве")
+    missing = {"field": "venue", "value": "", "quote": ""}
+    raw = validated_json(response(valid, missing), SCHEMA)
+    accepted, rejected = validate(raw, store[1], text, FIELDS)
+    assert [item["field"] for item in accepted] == ["city"]
+    assert rejected == 0
+    with pytest.raises(ModelError):
+        validated_json(response(valid, {**missing, "value": "Площадка"}), SCHEMA)
 
 
 def test_model_cannot_set_status_or_publish(store):

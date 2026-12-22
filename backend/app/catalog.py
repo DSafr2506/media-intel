@@ -1,5 +1,5 @@
 """Shared catalog and conservative publication gate. No model can set 'verified'."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, model_validator
@@ -46,6 +46,7 @@ class Entry(BaseModel):
     description: str = ''
     registrationDeadline: str | None = None
     isDemo: bool = False
+    isInternal: bool = False
 
     @model_validator(mode='after')
     def dates_valid(self):
@@ -61,7 +62,10 @@ class Entry(BaseModel):
         if self.checkedAt:
             parse_time(self.checkedAt)
         if self.registrationDeadline:
-            parse_time(self.registrationDeadline)
+            if len(self.registrationDeadline) == 10:
+                date.fromisoformat(self.registrationDeadline)
+            else:
+                parse_time(self.registrationDeadline)
         return self
 
 
@@ -71,6 +75,8 @@ def verification(entry: Entry, now: datetime | None = None):
         return 'cancelled', 'Мероприятие отменено'
     if entry.status == 'disputed':
         return 'disputed', entry.evidence.get('reason') or 'Источники расходятся'
+    if entry.isInternal:
+        return 'pending', 'Внутренний документ'
     if entry.status != 'active':
         return 'pending', entry.evidence.get('reason') or 'Требуется проверка'
     if not entry.sourceOfficial or not entry.sourceUrl.startswith('https://'):

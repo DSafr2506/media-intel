@@ -1,4 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { TeamAttendance, TeamBadge, type Attendance, type GoogleSync, type TeamMember } from "./TeamAttendance";
+import { TeamTalks, TalksBadge, type Talks } from "./TeamTalks";
+import { Filters, Install, TabIcon } from "./Mobile";
+import { InternalSchedule } from "./InternalSchedule";
+import { ImportDialog } from "./ImportDialog";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type { LocalEntry } from "../domain/local-events";
 import {
   CITY_LABELS,
@@ -14,6 +19,13 @@ import { Connections } from "./Connections";
 import { EntryHistory } from "./EntryHistory";
 import { Comparison } from "./Comparison";
 import { Administration } from "./Administration";
+import { GeographyBadge, GeographyFilter, online, region, type Region } from "./Geography";
+import { DeadlineBadge, DeadlinePanel, ReminderSettings, type Deadline } from "./Deadlines";
+import { EventSummary } from "./EventSummary";
+import { PlanReminders, PlanReminderSettings, type Inbox } from "./PlanReminders";
+import { GoogleBusy, useGoogleBusy } from "./GoogleBusy";
+import { Badge, Resolve, schedule, ScheduleDetails, type Choice, type Prompt } from "./Conflicts";
+import type { CalendarConflict } from "./contracts.generated";
 import "./product.css";
 
 import { discoveryReasons } from "./verificationReport";
@@ -29,12 +41,19 @@ const factLabels: Record<string, string> = {
 function ExtractionDetails({ entry }: { entry: LocalEntry }) {
   const result = entry.extraction;
   if (!result) return null;
+  const extractionErrors: Record<string, string> = {
+    schema: "Ответ модели не прошёл проверку формата JSON",
+    empty: "Модель вернула пустой ответ",
+    incomplete: "Ответ модели оборвался",
+    transport: "Не удалось связаться с API модели",
+    envelope: "API модели вернул ответ в неожиданном формате",
+  };
   const states: Record<string, string> = {
     unavailable: "Снимок недоступен",
     queued: "Ожидает обработки моделью",
     disabled: "Обработка моделью отключена",
     deferred: "Разбор моделью отложен до следующего сбора",
-    error: "Не удалось получить корректный ответ модели",
+    error: extractionErrors[result.error ?? ""] ?? "Не удалось получить ответ от API модели",
     no_evidence: "Недостаточно подтверждающих фрагментов",
     review: "Требуется проверка",
   };
@@ -73,6 +92,9 @@ export interface Plan {
   revision: number;
 }
 export interface State {
+  conflicts?: Pick<CalendarConflict, "eventA" | "eventB" | "status">[];
+  planReminders?: Inbox;
+  reminderDays?: number[];
   plans: Plan[];
   teamNotes: { event_id: string; name: string; note: string }[];
   telegram: {
@@ -87,7 +109,28 @@ export interface State {
     results: { id: string; status: string; overlap: boolean }[];
   } | null;
 }
-export type LiveEntry = LocalEntry & { revision: string; manualConfirmation?: { name: string; at: string } | null; aiDescription?: string; aiDescriptionModel?: string; aiQuestion?: string; aiQuote?: string; aiStatus?: "disabled" | "no_source" | "rejected" | "pending" | "retry"; aiRetryAt?: string };
+export type EventDecision = {
+  eventId: string;
+  eventVersion: string;
+  source: "public" | "internal" | "demo";
+  status: "ready" | "pending" | "disputed" | "stale" | "cancelled" | "ended" | "demo";
+  reason: string;
+  calendar: "sync" | "hold" | "remove" | "skip";
+  reminder: "scheduled" | "date_review" | "none";
+};
+type FieldCheck = {
+  status: "confirmed" | "conflict" | "missing" | "unavailable";
+  value?: string | { start: string; end: string };
+  candidates?: { start: string; end: string }[];
+  source?: string;
+  reason?: string;
+};
+const fieldLabels = {
+  description: "Краткое описание", date: "Дата проведения", city: "Город",
+  registrationDeadline: "Дедлайн регистрации",
+} as const;
+export type LiveEntry = LocalEntry & { fieldChecks?: Partial<Record<keyof typeof fieldLabels, FieldCheck>>;
+  eventDecision?: EventDecision; isInternal?: boolean; teamAttendance?: Attendance; teamTalks?: Talks; googlePlanSync?: GoogleSync; deadline?: Deadline | null; registryCountry?: string; revision: string; manualConfirmation?: { name: string; at: string } | null; aiDescription?: string; aiRefresh?: "pending" | "failed" | "ready" | "available"; aiDescriptionModel?: string; aiQuestion?: string; aiQuote?: string; aiStatus?: "disabled" | "no_source" | "rejected" | "pending" | "retry"; aiRetryAt?: string };
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Не удалось выполнить действие";
 
@@ -267,52 +310,72 @@ function Auth({ onLogin }: { onLogin: (user: User) => void }) {
   );
 }
 
-function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
+type WorkspaceProps =
+  | { user: User; onLogout: () => void; preview?: never }
+  | { preview: LiveEntry[]; user?: never; onLogout?: never };
+
+export function Workspace({ user, onLogout, preview }: WorkspaceProps) {
   const [view, setView] = useState<
     "conference" | "local" | "plan" | "settings" | "overview"
   >(
-    new URLSearchParams(window.location.search).has("google")
+    !preview && new URLSearchParams(window.location.search).has("google")
       ? "settings"
       : "conference",
   );
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [periods, setPeriods] = useState<Periods>();
+  const [importing, setImporting] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [entries, setEntries] = useState<LiveEntry[]>([]),
+  const [entries, setEntries] = useState<LiveEntry[]>(preview ?? []),
     [state, setState] = useState<State | null>(null);
+  const [area, setArea] = useState<Region | "all">("all");
+  const [remote, setRemote] = useState(false);
   const [query, setQuery] = useState(""),
     [city, setCity] = useState("all"),
     [topic, setTopic] = useState("");
-  const [onlyVerified, setOnlyVerified] = useState(false),
-    [mode, setMode] = useState<"list" | "calendar">("list");
+  const [mode, setMode] = useState<"list" | "calendar">("list");
+  const [participation, setParticipation] = useState<"team" | "mine">("team");
   const [selected, setSelected] = useState<LiveEntry | null>(null);
   const [error, setError] = useState(""),
-    [loading, setLoading] = useState(true),
+    [loading, setLoading] = useState(!preview),
     [updated, setUpdated] = useState("");
+  const [onlineNow, setOnlineNow] = useState(navigator.onLine);
   async function refresh() {
     try {
       const [catalog, personal] = await Promise.all([
-        request<{ entries: LiveEntry[]; publicationPeriods: Periods }>("events"),
+        request<{ entries: LiveEntry[]; publicationPeriods: Periods; teamMembers?: TeamMember[] }>("events"),
         request<State>("me/state"),
       ]);
       setEntries(catalog.entries);
       setPeriods(catalog.publicationPeriods);
+      setTeamMembers(catalog.teamMembers ?? []);
       setState(personal);
       setUpdated(new Date().toLocaleTimeString("ru-RU"));
       setError("");
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onLogout();
+      if (error instanceof ApiError && error.status === 401) onLogout?.();
       else setError(message(error));
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => {
+    const connection = () => setOnlineNow(navigator.onLine);
+    window.addEventListener("online", connection);
+    window.addEventListener("offline", connection);
+    return () => {
+      window.removeEventListener("online", connection);
+      window.removeEventListener("offline", connection);
+    };
+  }, []);
+  useEffect(() => {
+    if (preview || !onlineNow) return;
     void refresh();
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
     }, 5000);
     return () => clearInterval(timer);
-  }, []);
+  }, [onlineNow]);
   useEffect(() => {
     if (!selected) return;
     const close = (e: KeyboardEvent) => {
@@ -322,25 +385,42 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     return () => window.removeEventListener("keydown", close);
   }, [selected]);
   function navigate(value: typeof view) {
+    window.scrollTo(0, 0);
+    setMode("list");
     setView(value);
     setSelected(null);
     setQuery("");
     setTopic("");
+    setArea("all");
+    setRemote(false);
     setCity(value === "local" ? "moscow" : "all");
-    setOnlyVerified(value === "local");
   }
+  const planned = new Map(state?.plans.filter(p => p.decision === "going").map(p => [p.event_id,p.revision]));
+  const busyKey = JSON.stringify(entries.filter(e => planned.has(e.id)).map(e =>
+    [e.id, planned.get(e.id), e.start, e.end, e.allDay, e.status]));
+  const googleBusy = useGoogleBusy(busyKey, !!user && onlineNow && planned.size > 0 && view !== "settings");
+  const { badges, matches, unresolved } = useMemo(
+    () => schedule(entries, state, selected?.id, googleBusy.data?.conflicts),
+    [entries, state, selected, googleBusy.data],
+  );
   const visible = entries
     .filter((entry) => {
       const plan = state?.plans.find((plan) => plan.event_id === entry.id);
+      const attendance = entry.teamAttendance;
+      const talks = entry.teamTalks?.talks ?? [];
+      const inParticipation = participation === "team" && !preview
+        ? (attendance && attendance.status !== "none") || talks.length > 0
+        : (plan && plan.decision !== "none") || attendance?.assigned || talks.some(talk => talk.mine);
       return (
         (view === "plan"
-          ? plan && plan.decision !== "none"
+          ? inParticipation
           : entry.service === view) &&
+        (area === "all" || region(entry) === area) &&
+        (!remote || online(entry)) &&
         (city === "all" || city === entry.city) &&
         (!topic || entry.topics.includes(topic)) &&
-        (!onlyVerified || entry.verificationStatus === "verified" || !!entry.manualConfirmation) &&
         (!query ||
-          `${entry.title} ${entry.description ?? ""} ${entry.address}`
+          `${entry.title} ${entry.aiDescription ?? ""} ${entry.description ?? ""} ${entry.address} ${cityLabel(entry)} ${entry.country || entry.registryCountry || ""}`
             .toLocaleLowerCase()
             .includes(query.toLocaleLowerCase()))
       );
@@ -354,30 +434,32 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   return (
     <div className="product">
       <aside className="product-sidebar">
-        <a className="product-wordmark" href="/">
+        <a className="product-wordmark" href="./">
           MEDIA INTEL
         </a>
+        <Install />
         <p className="small muted">Мероприятия команды</p>
         <nav aria-label="Разделы рабочего сервиса">
           {(
             [
-              ["overview", "Обзор"],
+              ["overview", "Повестка"],
               ["conference", "Конференции"],
               ["local", "Ивенты"],
-              ["plan", "Мой план"],
+              ["plan", "Участие команды"],
               ["settings", "Настройки"],
             ] as const
-          ).map(([id, label]) => (
+          ).filter(([id]) => !preview || id === "conference" || id === "plan").map(([id, label]) => (
             <button
               key={id}
               aria-current={view === id ? "page" : undefined}
               onClick={() => navigate(id)}
             >
-              {label}
+              <TabIcon id={id} />
+              <span>{label}</span>
             </button>
           ))}
         </nav>
-        <div className="product-account">
+        {user && <div className="product-account">
           <strong>{user.name}</strong>
           <span className="small muted">
             {user.role === "admin"
@@ -399,9 +481,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           >
             Выйти
           </button>
-        </div>
+        </div>}
       </aside>
       <main className="product-main">
+        {!onlineNow && <p role="status" className="offline-banner">Нет сети. Обновление и сохранение недоступны.</p>}
+        {preview && <p className="notice">Демо · Реестр 2027 года. Даты и места предварительные. План доступен до обновления страницы. Публикации и синхронизация доступны в командном сервисе.</p>}
         {document.documentElement.dataset.environment === "test" && (
           <p className="notice">
             Тестовая среда · данные для проверки интерфейса
@@ -416,23 +500,25 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                 : view === "local"
                   ? "Ивенты рядом"
                   : view === "plan"
-                    ? "Мой план"
+                    ? "Участие команды"
                     : view === "overview"
-                      ? "Обзор мероприятий"
+                      ? "Повестка"
                       : "Настройки"}
             </h1>
             <p className="muted">
               {view === "plan"
-                ? "Сохранённые мероприятия и ваше участие."
+                ? "Выступления сотрудников, командные решения и личные мероприятия."
                 : view === "settings"
                   ? "Подключения, календарь и управление командой."
                   : view === "overview"
-                    ? "Ближайшие мероприятия и готовое сообщение для команды."
+                    ? "Ближайшие мероприятия и сроки регистрации."
                     : "События по вашим направлениям. Статус проверки виден в каждой карточке."}
             </p>
           </div>
           <div className="publication-actions">
-            {["conference", "local", "overview"].includes(view) && (
+            {user && user.role !== "member" && (view === "conference" || view === "local") &&
+              <button className="btn" onClick={() => setImporting(true)}>Загрузить мероприятия</button>}
+            {!preview && ["conference", "local", "overview"].includes(view) && (
               <button className="btn primary" disabled={!periods} onClick={() => setPublishing(true)}>
                 Создать публикацию
               </button>
@@ -448,21 +534,34 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             </button>
           </div>
         )}
+        <div aria-live="polite">
+          {!preview && state?.planReminders && view !== "settings" &&
+            <PlanReminders inbox={state.planReminders} refresh={refresh} entries={entries} open={setSelected} />}
+        </div>
+        {!preview && state && <DeadlinePanel entries={entries} state={state}
+          overview={view === "overview"} open={setSelected} />}
         {view === "overview" ? (
           <Overview
+            entries={entries}
             onOpen={(id) =>
               setSelected(entries.find((entry) => entry.id === id) ?? null)
             }
           />
         ) : view === "settings" ? (
           <>
+            {state?.planReminders && <PlanReminderSettings linked={!!state.telegram} inbox={state.planReminders} refresh={refresh} />}
+            {state?.reminderDays && <ReminderSettings days={state.reminderDays} refresh={refresh} />}
             <Connections state={state} refresh={refresh} />
-            {user.role !== "member" && (
+            {user && user.role !== "member" && (
               <Administration user={user} entries={entries} refresh={refresh} />
             )}
           </>
         ) : (
           <>
+            {view === "plan" && !preview && <div className="row" role="group" aria-label="Чьё участие показать">
+              <button className="btn" aria-pressed={participation === "team"} onClick={() => setParticipation("team")}>Команда</button>
+              <button className="btn" aria-pressed={participation === "mine"} onClick={() => setParticipation("mine")}>Моё</button>
+            </div>}
             <section className="product-filters" aria-label="Фильтры">
               <label className="product-search">
                 Поиск
@@ -473,44 +572,50 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                   placeholder="Название, тема или место"
                 />
               </label>
-              <label>
-                Город
-                <select
-                  aria-label="Город"
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                >
-                  <option value="all">Все города</option>
-                  {Object.entries(CITY_LABELS).map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Направление
-                <select
-                  aria-label="Направление"
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                >
-                  <option value="">Все направления</option>
-                  {TOPICS.map(([id, label]) => (
-                    <option key={id} value={id}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={onlyVerified}
-                  onChange={(e) => setOnlyVerified(e.target.checked)}
-                />
-                Проверенные
-              </label>
+              <Filters results={visible.length}
+                count={[area !== "all", city !== "all", topic, remote].filter(Boolean).length}
+                reset={() => {
+                  setArea("all");
+                  setCity("all");
+                  setTopic("");
+                  setRemote(false);
+                }}>
+                <GeographyFilter value={area} change={setArea} />
+                <label>
+                  Город
+                  <select
+                    aria-label="Город"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                  >
+                    <option value="all">Все города</option>
+                    {Object.entries(CITY_LABELS).filter(([id]) => id !== "online").map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Направление
+                  <select
+                    aria-label="Направление"
+                    value={topic}
+                    onChange={(e) => setTopic(e.target.value)}
+                  >
+                    <option value="">Все направления</option>
+                    {TOPICS.map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="checkbox-label">
+                  <input type="checkbox" checked={remote} onChange={e => setRemote(e.target.checked)} />
+                  Можно онлайн
+                </label>
+              </Filters>
             </section>
             <div className="product-results">
               <span>{visible.length} мероприятий</span>
@@ -531,18 +636,25 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                 </button>
               </div>
             </div>
+            {view === "plan" && participation === "mine" && <GoogleBusy {...googleBusy} />}
+            {view === "plan" && participation === "mine" && unresolved > 0 && (
+              <p className="notice" role="status">
+                Проверьте расписание. Совпадений в личном плане по всем разделам без фильтров — {unresolved}.
+                Откройте отмеченное событие и сохраните решение.
+              </p>
+            )}
             {loading ? (
               <p role="status">Загрузка мероприятий…</p>
             ) : visible.length === 0 ? (
               <div className="product-empty">
-                <h2>Пока нет подходящих событий</h2>
+                <h2>{view === "plan" ? "В этой подборке пока нет мероприятий" : "Пока нет подходящих событий"}</h2>
                 <p>
-                  Измените фильтры. Новые анонсы появятся после обработки
-                  подключённых источников.
+                  {view === "plan" ? "Снимите фильтры или добавьте мероприятие из каталога." :
+                    "Измените фильтры. Новые анонсы появятся после обработки подключённых источников."}
                 </p>
               </div>
             ) : mode === "calendar" ? (
-              <Calendar entries={visible} open={setSelected} />
+              <Calendar badges={badges} entries={visible} open={setSelected} />
             ) : (
               <div className="product-events">
                 {visible.map((entry) => {
@@ -552,7 +664,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                   return (
                     <button
                       key={entry.id}
-                      className="product-event"
+                      className="product-event" data-team-status={entry.teamAttendance?.status} data-area={region(entry)}
                       onClick={() => setSelected(entry)}
                     >
                       <div className="product-event-date">
@@ -573,19 +685,28 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
                             entry.cityLabel ??
                             "Город уточняется"}
                         </span>
+                        <GeographyBadge entry={entry} />
                         <h2>{entry.title}</h2>
                         <p className="muted small">{entryWhen(entry)}</p>
+                        <DeadlineBadge entry={entry} />
+                        <Badge counts={badges.get(entry.id)} />
+                        <EventSummary entry={entry} />
+                        <TeamBadge value={entry.teamAttendance} />
+                        {entry.status !== "cancelled" && <TalksBadge value={entry.teamTalks} />}
+                        {view === "plan" && !!entry.teamTalks?.talks.length && <p className="small">
+                          {[...new Set(entry.teamTalks.talks.map(talk => talk.employeeName))].join(", ")}
+                        </p>}
                         {plan?.decision === "going" && (
-                          <span className="product-tag">Планирую участие</span>
+                          <span className="product-tag">В личном плане</span>
                         )}
                         {plan?.decision === "saved" && (
-                          <span className="product-tag">Сохранено</span>
+                          <span className="product-tag">В личном плане</span>
                         )}
                       </div>
                       <span
                         className={`product-verification ${entry.verificationStatus === "verified" ? "verified" : ""}`}
                       >
-                        {entry.manualConfirmation && entry.verificationStatus !== "cancelled"
+                        {entry.status === "cancelled" ? "Отменено" : entry.isInternal ? "Внутренний документ" : entry.manualConfirmation && entry.verificationStatus !== "cancelled"
                           ? "Подтверждено вручную"
                           : entry.verificationStatus === "verified"
                           ? "Проверено"
@@ -607,13 +728,31 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           </>
         )}
       </main>
+      {user && user.role !== "member" && <ImportDialog open={importing} refresh={refresh} close={() => setImporting(false)}
+        onInternalImport={hasTalks => { navigate(hasTalks ? "overview" : "local"); setCity("all"); }} />}
       {publishing && periods && (
         <Publication entries={entries} periods={periods} initial={view === "local" ? "local" : "conference"}
           close={() => setPublishing(false)} />
       )}
       {selected && (
         <EventDialog
-          canConfirm={user.role === "admin" || user.role === "editor"}
+          members={teamMembers}
+          canConfirm={user?.role === "admin" || user?.role === "editor"}
+          warnGoogle={() => setError("План сохранён. Google не ответил, проверьте занятость во вкладке «Моё» раздела «Участие команды».")}
+          matches={matches}
+          savePreview={preview ? (plan, choice, prompt) => setState(previous => {
+            const removed = new Set(choice === "replace" ? prompt?.conflicts.flatMap(c =>
+              [c.eventA,c.eventB].filter(id => id !== plan.event_id)) : []);
+            if (plan.decision !== "going") removed.add(plan.event_id);
+            return {
+              teamNotes: [], telegram: null, devices: [],
+              plans: [...(previous?.plans ?? []).filter(p => p.event_id !== plan.event_id && !removed.has(p.event_id)), plan],
+              conflicts: [
+                ...(previous?.conflicts ?? []).filter(c => !removed.has(c.eventA) && !removed.has(c.eventB)),
+                ...(choice === "keep" ? prompt?.conflicts.map(c => ({ eventA:c.eventA, eventB:c.eventB, status:"accepted" as const })) ?? [] : []),
+              ],
+            };
+          }) : undefined}
           entry={entries.find(e => e.id === selected.id) ?? selected}
           plan={state?.plans.find((p) => p.event_id === selected.id)}
           teamNotes={
@@ -628,24 +767,32 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
 }
 
 function Calendar({
+  badges,
   entries,
   open,
 }: {
   entries: LiveEntry[];
+  badges: ReturnType<typeof schedule>["badges"];
   open: (entry: LiveEntry) => void;
 }) {
   const [month, setMonth] = useState(() => {
-    const date = new Date();
+    const first = entries.find(e => e.start)?.start;
+    const date = first ? new Date(first.slice(0, 7) + "-01T12:00") : new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
   const year = month.getFullYear(),
     number = month.getMonth();
   const offset = (new Date(year, number, 1).getDay() + 6) % 7;
   const length = new Date(year, number + 1, 0).getDate();
-  const dateKey = (date: Date, zone?: string) =>
-    new Intl.DateTimeFormat("sv-SE", { timeZone: zone || "Europe/Moscow" }).format(
-      date,
-    );
+  const dates = entries.flatMap(entry => {
+    if (!entry.start || !entry.end) return [];
+    const formatter = new Intl.DateTimeFormat("sv-SE", { timeZone: entry.eventZone || "Europe/Moscow" });
+    return [{
+      entry,
+      start: formatter.format(new Date(entry.start)),
+      end: formatter.format(new Date(Date.parse(entry.end) - 1)),
+    }];
+  });
   return (
     <section aria-label="Календарь мероприятий">
       <div className="product-results">
@@ -679,34 +826,38 @@ function Calendar({
         ))}
         {Array.from({ length }, (_, i) => {
           const key = `${year}-${String(number + 1).padStart(2, "0")}-${String(i + 1).padStart(2, "0")}`;
-          const day = entries.filter(
-            (entry) =>
-              entry.start &&
-              entry.end &&
-              dateKey(new Date(entry.start), entry.eventZone) <= key &&
-              dateKey(new Date(Date.parse(entry.end) - 1), entry.eventZone) >= key,
-          );
+          const day = dates.filter(d => d.start <= key && d.end >= key).map(d => d.entry);
           return (
-            <div className="product-calendar-day" key={key}>
-              <span>{i + 1}</span>
+            <div className="product-calendar-day" data-empty={!day.length} key={key}>
+              <span>{i + 1}<span className="day-label"> · {new Date(year, number, i + 1)
+                .toLocaleDateString("ru-RU", { weekday: "long" })}</span></span>
               {day.map((entry) => (
-                <button key={entry.id} onClick={() => open(entry)}>
+                <button key={entry.id} data-team-status={entry.teamAttendance?.status} data-area={region(entry)} onClick={() => open(entry)}>
+                  <GeographyBadge entry={entry} />
                   {entry.title}
+                  <TeamBadge value={entry.teamAttendance} />
+                  {entry.status !== "cancelled" && <TalksBadge value={entry.teamTalks} />}
+                  <Badge counts={badges.get(entry.id)} />
                 </button>
               ))}
             </div>
           );
         })}
+        <p className="empty-month">В этом месяце событий нет.</p>
       </div>
       <p className="small muted">
         Без точной даты: {entries.filter((e) => !e.start).length}. Эти события
-        доступны в списке. Время календаря — Москва.
+        доступны в списке. Даты указаны по местному времени мероприятия.
       </p>
     </section>
   );
 }
 
 function EventDialog({
+  members,
+  warnGoogle,
+  matches,
+  savePreview,
   canConfirm,
   entry,
   plan,
@@ -716,15 +867,18 @@ function EventDialog({
 }: {
   entry: LiveEntry;
   canConfirm: boolean;
+  members: TeamMember[];
+  warnGoogle: () => void;
+  matches: ReturnType<typeof schedule>["matches"];
+  savePreview?: (plan: Plan, choice?: Choice, prompt?: Prompt) => void;
   plan?: Plan;
   teamNotes: State["teamNotes"];
   close: () => void;
   refresh: () => Promise<void>;
 }) {
+  const [briefError, setBriefError] = useState("");
   const [note, setNote] = useState(plan?.note ?? ""),
-    [decision, setDecision] = useState<Plan["decision"]>(
-      plan?.decision ?? "saved",
-    );
+    [decision] = useState<Plan["decision"]>(plan?.decision && plan.decision !== "none" ? plan.decision : "saved");
   const [visibility, setVisibility] = useState(plan?.visibility ?? "private");
   const [baseRevision] = useState(plan?.revision ?? 0);
   const [error, setError] = useState(""),
@@ -744,19 +898,37 @@ function EventDialog({
       previous?.focus();
     };
   }, []);
-  async function save(event: FormEvent) {
-    event.preventDefault();
+  const [prompt, setPrompt] = useState<Prompt>();
+  async function save(choice?: Choice, newDecision = decision) {
+    const next = choice === "saved" ? "saved" : newDecision;
     setBusy(true);
     setError("");
     try {
-      await request(
+      if (savePreview) {
+        const conflicts = matches.filter(m => m.planned && !m.accepted);
+        if (next === "going" && !choice && conflicts.length) {
+          setPrompt({ token: "", conflicts });
+          return;
+        }
+        savePreview({ event_id: entry.id, decision: next, note, visibility: "private", revision: baseRevision + 1 }, choice, prompt);
+        close();
+        return;
+      }
+      const saved = await request<{ googleCheck?: string }>(
         "me/plans/" + encodeURIComponent(entry.id),
-        { decision, note, visibility, revision: baseRevision },
-        "PUT",
+        { decision: next, note, visibility, revision: baseRevision,
+          resolution: next === "going" ? choice : undefined, conflictToken: prompt?.token },
+        "PUT", 20000,
       );
       await refresh();
+      if (saved.googleCheck === "unavailable") warnGoogle();
       close();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.detail &&
+          typeof error.detail === "object" && "code" in error.detail && error.detail.code === "schedule_conflict") {
+        setPrompt(error.detail as unknown as Prompt);
+        return;
+      }
       setError(message(error));
     } finally {
       setBusy(false);
@@ -781,17 +953,79 @@ function EventDialog({
           Закрыть
         </button>
       </div>
+      <GeographyBadge entry={entry} />
       <h2 id="event-title">{entry.title}</h2>
-      <p>{entryWhen(entry)}</p>
+      <DeadlineBadge entry={entry} detail />
+      <ScheduleDetails matches={matches} />
+      <p>{entry.eventDecision?.status === "disputed" && "Последняя известная дата: "}{entryWhen(entry)}</p>
       <p>{[entry.country, cityLabel(entry), entry.address].filter(Boolean).join(" · ")}</p>
+      {!entry.country && entry.registryCountry && <p className="small muted">Страна по реестру · {entry.registryCountry}</p>}
       {entry.organizer && <p>Организатор · {entry.organizer}</p>}
       {entry.attendanceMode && <p>Участие · {({offline: "Очно", online: "Онлайн", hybrid: "Очно и онлайн"})[entry.attendanceMode]}</p>}
       <p className="notice">
-        {entry.verificationReason || "Требуется проверка"}
+        {entry.eventDecision?.reason || entry.verificationReason || "Требуется проверка"}
         {entry.checkedAt &&
           ` · ${new Date(entry.checkedAt).toLocaleString("ru-RU")}`}
       </p>
-      {entry.verificationIssues && entry.verificationIssues.length > 1 &&
+      {entry.aiStatus && (
+        <p className="small muted" role="status">
+          {({
+            disabled: "ИИ отключён.",
+            no_source: "В проверенном анонсе не хватает сведений для краткой справки.",
+            rejected: "Справка не прошла проверку по источнику. Показываем только данные карточки.",
+            pending: "Готовим справку по анонсу организатора.",
+            retry: "Справка пока недоступна. Сервис повторит запрос автоматически.",
+          })[entry.aiStatus]}
+          {entry.aiRetryAt && ` Следующая попытка после ${new Date(entry.aiRetryAt).toLocaleString("ru-RU")}.`}
+        </p>
+      )}
+      {entry.aiDescription && (
+        <section className="notice">
+          <strong>ИИ-справка</strong>
+          <p>{entry.aiDescription}</p>
+          {entry.aiQuestion && <p><strong>Обсудить в команде</strong> · {entry.aiQuestion}</p>}
+          <details>
+            <summary>На чём основана справка</summary>
+            {entry.aiQuote && <blockquote>{entry.aiQuote}</blockquote>}
+            <p className="small muted">Модель · {entry.aiDescriptionModel}</p>
+          </details>
+        </section>
+      )}
+      {!entry.aiDescription && <EventSummary entry={entry} />}
+      {entry.description && (entry.aiDescription || entry.description.length > 350 || ["cancelled", "disputed"].includes(entry.status)) && (
+        <details><summary>{entry.sourceOfficial ? "Описание организатора" : "Описание из реестра"}</summary><p>{entry.description}</p></details>
+      )}
+      {canConfirm && entry.aiRefresh && <div>
+        <button className="btn" type="button" disabled={busy || entry.aiRefresh === "pending"}
+          onClick={async () => {
+            setBusy(true);
+            setBriefError("");
+            try {
+              await request("events/" + encodeURIComponent(entry.id) + "/brief", {revision: entry.revision});
+              await refresh();
+            } catch (e) { setBriefError(message(e)); } finally { setBusy(false); }
+          }}>
+          {entry.aiRefresh === "pending" ? "Справка в очереди…" : "Обновить ИИ-справку"}
+        </button>
+        {entry.aiRefresh === "failed" && <p role="status">Новый текст не прошёл проверку или недоступен.</p>}
+        {briefError && <p role="alert">{briefError}</p>}
+      </div>}
+      {entry.fieldChecks && <details open={entry.verificationStatus !== "verified"}>
+        <summary>Проверка данных по источникам</summary>
+        <dl>{(Object.keys(fieldLabels) as (keyof typeof fieldLabels)[]).map(key => {
+          const item = entry.fieldChecks?.[key];
+          if (!item) return null;
+          const span = ({ start, end }: { start: string; end: string }) =>
+            start === end ? start : `${start} — ${end}`;
+          const value = typeof item.value === "string" ? item.value : item.value && span(item.value);
+          return <div key={key}><dt><strong>{fieldLabels[key]}</strong></dt>
+            <dd>{value || item.reason}{item.candidates?.length ? " " + item.candidates.map(span).join(", ") : ""}
+              {item.source?.startsWith("https://") && <> · <a href={item.source} target="_blank" rel="noreferrer">Источник</a></>}
+            </dd>
+          </div>;
+        })}</dl>
+      </details>}
+      {entry.verificationIssues && entry.verificationIssues.length > 0 &&
         ["pending", "disputed"].includes(entry.verificationStatus || "") && (
         <details>
           <summary>Причины проверки · {entry.verificationIssues.length}</summary>
@@ -799,7 +1033,7 @@ function EventDialog({
         </details>
       )}
       {entry.manualConfirmation && <p className="notice">Подтверждено вручную · {entry.manualConfirmation.name} · {new Date(entry.manualConfirmation.at).toLocaleString("ru-RU")}</p>}
-      {canConfirm && <button className="btn" disabled={busy} onClick={async () => {
+      {canConfirm && !entry.isInternal && <button className="btn" disabled={busy} onClick={async () => {
         setBusy(true); setError("");
         try {
           await request("events/" + encodeURIComponent(entry.id) + "/confirmation", {revision: entry.revision, confirmed: !entry.manualConfirmation}, "PUT");
@@ -850,32 +1084,7 @@ function EventDialog({
         </details>
       )}
       <ExtractionDetails entry={entry} />
-      <EntryHistory key={entry.revision} id={entry.id} />
-      {entry.aiStatus && (
-        <p className="small muted" role="status">
-          {({
-            disabled: "ИИ отключён. В карточке доступны сведения организатора.",
-            no_source: "В проверенном анонсе не хватает сведений для краткой справки.",
-            rejected: "Справка не прошла проверку по источнику. Показываем только данные карточки.",
-            pending: "Готовим справку по анонсу организатора.",
-            retry: "Справка пока недоступна. Сервис повторит запрос автоматически.",
-          })[entry.aiStatus]}
-          {entry.aiRetryAt && ` Следующая попытка после ${new Date(entry.aiRetryAt).toLocaleString("ru-RU")}.`}
-        </p>
-      )}
-      {entry.aiDescription && (
-        <section className="notice">
-          <strong>Кратко о мероприятии</strong>
-          <p>{entry.aiDescription}</p>
-          {entry.aiQuestion && <p><strong>Обсудить в команде</strong> · {entry.aiQuestion}</p>}
-          <details>
-            <summary>На чём основана справка</summary>
-            {entry.aiQuote && <blockquote>{entry.aiQuote}</blockquote>}
-            <p className="small muted">Модель · {entry.aiDescriptionModel}</p>
-          </details>
-        </section>
-      )}
-      {entry.description && <details><summary>Описание из первоисточника</summary><p>{entry.description}</p></details>}
+      {!savePreview && <EntryHistory key={entry.revision} id={entry.id} />}
       <div className="row">
         {safe(entry.sourceUrl) && (
           <a
@@ -884,7 +1093,7 @@ function EventDialog({
             target="_blank"
             rel="noreferrer"
           >
-            Первоисточник
+            {entry.isInternal ? "Внутренняя ссылка" : "Первоисточник"}
           </a>
         )}
         {safe(entry.registrationUrl) && (
@@ -898,7 +1107,7 @@ function EventDialog({
           </a>
         )}
       </div>
-      <details>
+      {!savePreview && <details>
         <summary>Подтверждения из источника</summary>
         {Object.entries(entry.evidence)
           .filter(([key]) => ["date", "location", "status"].includes(key))
@@ -917,25 +1126,17 @@ function EventDialog({
                 </blockquote>
               ),
           )}
-      </details>
-      <form onSubmit={save}>
-        <h3>Мой план</h3>
-        <label>
-          Решение
-          <select
-            aria-label="Решение"
-            value={decision}
-            onChange={(e) => setDecision(e.target.value as Plan["decision"])}
-          >
-            <option value="saved">Сохранить на потом</option>
-            <option value="going">Планирую участие</option>
-            <option value="none">Убрать из плана</option>
-          </select>
-        </label>
-        <p className="small muted">
-          В календарное подключение попадает запланированное участие с
-          подтверждёнными сведениями.
-        </p>
+      </details>}
+      {entry.isInternal && canConfirm && entry.status !== "cancelled" && <InternalSchedule entry={entry} refresh={refresh} />}
+      {entry.teamAttendance && <TeamAttendance eventId={entry.id} value={entry.teamAttendance}
+        members={members} editable={canConfirm && entry.status !== "cancelled"}
+        google={entry.googlePlanSync} refresh={refresh} />}
+      {entry.teamTalks && <TeamTalks key={entry.id} eventId={entry.id} value={entry.teamTalks}
+        members={members} editable={canConfirm && entry.status !== "cancelled" && !entry.isDemo}
+        zone={entry.eventZone} refresh={refresh} />}
+      <form onSubmit={event => { event.preventDefault(); if (!prompt && !busy && entry.status !== "cancelled") void save(); }}>
+        <h3>Личный план</h3>
+        {plan?.decision && plan.decision !== "none" && <p>В личном плане</p>}
         <label>
           Заметка
           <textarea
@@ -946,7 +1147,7 @@ function EventDialog({
             rows={4}
           />
         </label>
-        <label>
+        {!savePreview && <label>
           Видимость заметки
           <select
             aria-label="Видимость заметки"
@@ -958,15 +1159,18 @@ function EventDialog({
             <option value="private">Только мне</option>
             <option value="team">Команде</option>
           </select>
-        </label>
+        </label>}
         {error && (
           <p className="notice error" role="alert">
             {error} Текст оставлен в форме.
           </p>
         )}
-        <button className="btn primary" disabled={busy}>
-          {busy ? "Сохранение…" : "Сохранить"}
-        </button>
+        {entry.status === "cancelled" ? null : prompt ? <Resolve prompt={prompt} busy={busy} choose={save} back={() => setPrompt(undefined)} /> :
+          <button className="btn primary" disabled={busy}>
+            {busy ? "Сохранение…" : plan?.decision && plan.decision !== "none" ? "Сохранить заметку" : "Добавить в план"}
+          </button>}
+        {plan?.decision && plan.decision !== "none" && <button type="button" className="btn" disabled={busy || !!prompt}
+          onClick={() => void save(undefined, "none")}>Убрать из плана</button>}
       </form>
       {teamNotes.length > 0 && (
         <section>
